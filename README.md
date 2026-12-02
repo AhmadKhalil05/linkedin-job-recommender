@@ -15,7 +15,7 @@ This repository uses one consistent local toolchain:
 - JDK 17
 - Python 3.13
 - Scala 2.12.18 and Spark 3.3.0 through sbt
-- Kafka broker 3.4.x with the Spark-compatible Kafka client 2.8.1
+- Kafka broker 3.7.2 (Docker KRaft) with the Spark-compatible Kafka client 2.8.1
 
 The globally installed Spark 4.1/Scala 2.13 distribution is not binary-compatible
 with this project. Run the Scala project through sbt.
@@ -26,6 +26,42 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 java -version
 sbt -java-home "$JAVA_HOME" "show scalaVersion"
+```
+
+### Kafka Broker Setup
+
+Start the local Kafka broker (KRaft mode, no ZooKeeper) and create the `raw-jobs` and `clean-jobs` topics automatically:
+
+```bash
+docker compose up -d
+```
+
+Verify the broker and topics:
+
+```bash
+docker exec linkedin-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe
+```
+
+Stream scraped records from `scraper/data/events.jsonl` into `raw-jobs`:
+
+```bash
+sbt -java-home "$JAVA_HOME" "runMain com.linkedin.recommender.kafkaProducer.SimpleKafkaProducer"
+```
+
+Inspect published messages in `raw-jobs`:
+
+```bash
+docker exec linkedin-kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 \
+  --topic raw-jobs \
+  --from-beginning \
+  --max-messages 5
+```
+
+Stop the Kafka broker when done (use `-v` to also clear topic data):
+
+```bash
+docker compose down
 ```
 
 Create the Python environment once, then run the dashboard from it:

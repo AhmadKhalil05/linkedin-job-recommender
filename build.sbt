@@ -8,7 +8,7 @@ scalaVersion := "2.12.18"
 
 val sparkVersion = "3.3.0"
 // Spark 3.3.0's Kafka connector is compiled against kafka-clients 2.8.1.
-// The local Kafka broker can still run the protocol-compatible 3.4.x line.
+// The local Kafka broker runs the protocol-compatible 3.7.x line via Docker (KRaft).
 val kafkaClientVersion = "2.8.1"
 val mongoVersion = "5.5.0"
 val orgJsonVersion = "20240303"

@@ -7,13 +7,16 @@ version := "1.0-SNAPSHOT"
 scalaVersion := "2.12.18"
 
 val sparkVersion = "3.3.0"
-val kafkaVersion = "3.4.0"
+// Spark 3.3.0's Kafka connector is compiled against kafka-clients 2.8.1.
+// The local Kafka broker can still run the protocol-compatible 3.4.x line.
+val kafkaClientVersion = "2.8.1"
 val mongoVersion = "5.5.0"
 val orgJsonVersion = "20240303"
 
-javacOptions ++= Seq("-source", "11", "-target", "11")
+javacOptions ++= Seq("--release", "17")
 
 scalacOptions ++= Seq(
+  "-release:17",
   "-deprecation",
   "-encoding", "UTF-8",
   "-feature",
@@ -28,7 +31,7 @@ libraryDependencies ++= Seq(
   "org.apache.spark" %% "spark-token-provider-kafka-0-10" % sparkVersion,
 
   // Apache Kafka
-  "org.apache.kafka" % "kafka-clients" % kafkaVersion,
+  "org.apache.kafka" % "kafka-clients" % kafkaClientVersion,
 
   // MongoDB Scala Driver
   "org.mongodb.scala" %% "mongo-scala-driver" % mongoVersion,

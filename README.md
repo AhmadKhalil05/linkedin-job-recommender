@@ -73,3 +73,23 @@ python -m pip install -r requirements.txt
 python -m pip check
 python -m streamlit run scraper/app.py
 ```
+
+### MongoDB Market Dashboard
+
+The MongoDB-backed job explorer and market charts are a separate app from the
+SQLite-backed collection dashboard. From the repository root, configure the
+connection in the current PowerShell session and start it with:
+
+```powershell
+$env:MONGODB_URI = "mongodb://localhost:27017"
+$env:MONGODB_DATABASE = "linkedin_job_recommender"
+python -m pip install -r requirements.txt
+python -m streamlit run dashboard/app.py
+```
+
+`MONGODB_URI` defaults to `mongodb://localhost:27017` and
+`MONGODB_DATABASE` defaults to `linkedin_job_recommender`. The dashboard reads
+`jobs` and `market_trends`. Since the project does not define the
+`market_trends` document schema, its contents are counted but not interpreted;
+the daily publication and location charts are derived from `jobs.date_posted`
+and `jobs.location`.

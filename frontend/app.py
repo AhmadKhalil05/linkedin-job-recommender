@@ -1,17 +1,27 @@
-"""User-facing onboarding and local recommendation demo."""
+"""User-facing onboarding and job recommendation platform UI."""
+
+import importlib
 
 import streamlit as st
 
+import components as _components
+import mongo_backend as _mongo_backend
+
+importlib.reload(_components)
+importlib.reload(_mongo_backend)
 from components import (
     apply_styles,
+    compute_match_score,
     loading_state,
     render_app_header,
     render_error_state,
     render_job_card,
+    render_kpi_row,
     render_profile_summary,
     render_progress,
+    render_skill_pills,
 )
-from mock_data import get_recommendations
+from mongo_backend import fetch_jobs_from_mongo, filter_mongo_jobs
 from models import Profile, RecommendationFilters
 
 
@@ -110,8 +120,14 @@ def initialize_state() -> None:
     profile = st.session_state["profile"]
     st.session_state.setdefault("field_choice", selected_choice(profile.get("field", ""), FIELD_OPTIONS))
     st.session_state.setdefault("role_choice", selected_choice(profile.get("target_role", ""), ROLE_OPTIONS))
-    st.session_state.setdefault("field_other", profile.get("field", "") if profile.get("field") not in FIELD_OPTIONS else "")
-    st.session_state.setdefault("role_other", profile.get("target_role", "") if profile.get("target_role") not in ROLE_OPTIONS else "")
+    st.session_state.setdefault(
+        "field_other",
+        profile.get("field", "") if profile.get("field") not in FIELD_OPTIONS else "",
+    )
+    st.session_state.setdefault(
+        "role_other",
+        profile.get("target_role", "") if profile.get("target_role") not in ROLE_OPTIONS else "",
+    )
     st.session_state.setdefault("experience_choice", profile.get("experience_level") or None)
     st.session_state.setdefault("skills_selected", list(profile.get("skills", [])))
     st.session_state.setdefault("country_choice", profile.get("country", "Any location"))
@@ -119,9 +135,11 @@ def initialize_state() -> None:
     st.session_state.setdefault("arrangement_choice", profile.get("work_preference", "Any"))
     st.session_state.setdefault("validation_errors", {})
     st.session_state.setdefault("filter_query", "")
+    st.session_state.setdefault("filter_location", "Any location")
     st.session_state.setdefault("filter_arrangement", "Any")
     st.session_state.setdefault("filter_experience", "Any")
     st.session_state.setdefault("filter_job_type", "Any")
+    st.session_state.setdefault("filter_min_score", 0)
     st.session_state.setdefault("filter_sort", "Best match")
 
 
@@ -131,13 +149,24 @@ def resolved_answer(choice: str | None, other_value: str) -> str:
     return choice or ""
 
 
+def render_field_error(message: str | None) -> None:
+    if message:
+        st.markdown(f'<div class="field-error">{message}</div>', unsafe_allow_html=True)
+
+
 def render_welcome() -> None:
     with st.container(border=True):
-        introduction, steps = st.columns([1.65, 1])
+        introduction, steps = st.columns([1.6, 1.05], gap="large")
         with introduction:
-            st.markdown('<div class="eyebrow">A MORE FOCUSED JOB SEARCH</div>', unsafe_allow_html=True)
-            st.title("Find jobs that fit your skills.")
-            st.write("Tell us about your background and preferences to explore relevant opportunities.")
+            st.markdown('<div class="hero-eyebrow">Personalized Job Discovery</div>', unsafe_allow_html=True)
+            st.markdown(
+                '<h1 class="hero-heading">Find roles that match <span class="hero-accent">your skills and career goals.</span></h1>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<p class="hero-copy">Answer three short questions about your background, technical stack, and work preferences to unlock relevant opportunities ranked specifically for you.</p>',
+                unsafe_allow_html=True,
+            )
             st.button(
                 "Get started",
                 type="primary",
@@ -145,14 +174,25 @@ def render_welcome() -> None:
                 on_click=lambda: st.session_state.update(screen="questionnaire", step=1),
             )
         with steps:
-            st.subheader("Your path")
-            st.markdown("**01  Profile**")
-            st.caption("Share your field, role, and skills.")
-            st.markdown("**02  Preferences**")
-            st.caption("Choose where and how you want to work.")
-            st.markdown("**03  Explore**")
-            st.caption("Review relevant demo opportunities.")
-    st.caption("Three short steps · You can edit your answers before viewing recommendations.")
+            path_html = (
+                '<div class="path-item">'
+                '<div class="path-num">Step 01</div>'
+                '<div class="path-title">Career Background</div>'
+                '<div class="path-desc">Select your field of study, target role, and experience level.</div>'
+                '</div>'
+                '<div class="path-item">'
+                '<div class="path-num">Step 02</div>'
+                '<div class="path-title">Core Skills</div>'
+                '<div class="path-desc">Choose the technologies and tools you want to work with.</div>'
+                '</div>'
+                '<div class="path-item" style="margin-bottom:0;">'
+                '<div class="path-num">Step 03</div>'
+                '<div class="path-title">Work Preferences</div>'
+                '<div class="path-desc">Set your preferred location and remote, hybrid, or on-site setup.</div>'
+                '</div>'
+            )
+            st.markdown(path_html, unsafe_allow_html=True)
+    st.caption("Takes under a minute. You can review and edit your answers at any point.")
 
 
 def render_career_step() -> None:
@@ -161,8 +201,10 @@ def render_career_step() -> None:
     render_progress(1)
     with st.container(border=True):
         st.subheader("Career background")
-        st.markdown('<div class="step-note">Start with your area of study, the role you want, and your current experience.</div>', unsafe_allow_html=True)
-        st.write("")
+        st.markdown(
+            '<div class="step-note">Tell us about your area of study, the role you are targeting, and your current experience level.</div>',
+            unsafe_allow_html=True,
+        )
 
         field_choice = st.selectbox(
             "What is your field of study or specialization?",
@@ -173,8 +215,7 @@ def render_career_step() -> None:
         )
         if field_choice == "Other":
             st.text_input("Enter your field or specialization", key="field_other")
-        if errors.get("field"):
-            st.caption(errors["field"])
+        render_field_error(errors.get("field"))
 
         role_choice = st.selectbox(
             "What role are you looking for?",
@@ -185,8 +226,7 @@ def render_career_step() -> None:
         )
         if role_choice == "Other":
             st.text_input("Enter your target role", key="role_other")
-        if errors.get("target_role"):
-            st.caption(errors["target_role"])
+        render_field_error(errors.get("target_role"))
 
         experience = st.selectbox(
             "What is your experience level?",
@@ -195,12 +235,12 @@ def render_career_step() -> None:
             placeholder="Select your experience level",
             key="experience_choice",
         )
-        if errors.get("experience_level"):
-            st.caption(errors["experience_level"])
+        render_field_error(errors.get("experience_level"))
 
     current_field = resolved_answer(field_choice, st.session_state.get("field_other", ""))
     current_role = resolved_answer(role_choice, st.session_state.get("role_other", ""))
 
+    st.write("")
     back_col, continue_col = st.columns([1, 1])
     if back_col.button("Back", key="career_back", use_container_width=True):
         if current_field:
@@ -216,11 +256,11 @@ def render_career_step() -> None:
     if continue_col.button("Continue", key="career_continue", type="primary", use_container_width=True):
         new_errors = {}
         if not current_field:
-            new_errors["field"] = "Choose a field or enter your own."
+            new_errors["field"] = "Please choose a field or enter your own."
         if not current_role:
-            new_errors["target_role"] = "Choose a target role or enter your own."
+            new_errors["target_role"] = "Please choose a target role or enter your own."
         if not experience:
-            new_errors["experience_level"] = "Choose your experience level."
+            new_errors["experience_level"] = "Please choose your experience level."
         if new_errors:
             st.session_state["validation_errors"] = new_errors
             st.rerun()
@@ -240,7 +280,7 @@ def add_custom_skill() -> None:
         profile["skills"] = merged
         st.session_state["custom_skill_notice"] = f"Added {raw_skill}."
     else:
-        st.session_state["custom_skill_notice"] = "Enter a skill before adding it."
+        st.session_state["custom_skill_notice"] = "Enter a skill name before adding it."
 
 
 def render_skills_step() -> None:
@@ -249,18 +289,28 @@ def render_skills_step() -> None:
     options = dedupe_skills([*SKILL_OPTIONS, *profile.get("skills", []), *st.session_state.get("skills_selected", [])])
     with st.container(border=True):
         st.subheader("Skills")
-        st.markdown('<div class="step-note">Include skills you have used in coursework, projects, or professional work.</div>', unsafe_allow_html=True)
-        st.write("")
+        st.markdown(
+            '<div class="step-note">Select skills you have used in coursework, personal projects, or work experience.</div>',
+            unsafe_allow_html=True,
+        )
         st.multiselect("What skills do you have?", options, key="skills_selected")
-        if st.session_state.get("validation_errors", {}).get("skills"):
-            st.caption(st.session_state["validation_errors"]["skills"])
+        selected_preview = dedupe_skills(st.session_state.get("skills_selected", []))
+        if selected_preview:
+            render_skill_pills(selected_preview, highlighted={s.casefold() for s in selected_preview})
+        render_field_error(st.session_state.get("validation_errors", {}).get("skills"))
 
         with st.form("custom_skill_form", clear_on_submit=True):
-            st.text_input("Add a custom skill", key="custom_skill", placeholder="Enter a skill")
-            st.form_submit_button("Add skill", on_click=add_custom_skill)
+            col_in, col_btn = st.columns([3.5, 1])
+            with col_in:
+                st.text_input("Add another skill", key="custom_skill", placeholder="e.g. Airflow, TypeScript, Go")
+            with col_btn:
+                st.write("")
+                st.write("")
+                st.form_submit_button("Add", on_click=add_custom_skill, use_container_width=True)
     if st.session_state.get("custom_skill_notice"):
         st.caption(st.session_state.pop("custom_skill_notice"))
 
+    st.write("")
     back_col, continue_col = st.columns(2)
     if back_col.button("Back", key="skills_back", use_container_width=True):
         profile["skills"] = dedupe_skills(st.session_state.get("skills_selected", []))
@@ -270,7 +320,7 @@ def render_skills_step() -> None:
     if continue_col.button("Continue", key="skills_continue", type="primary", use_container_width=True):
         skills = dedupe_skills(st.session_state.get("skills_selected", []))
         if not skills:
-            st.session_state["validation_errors"] = {"skills": "Select or add at least one skill."}
+            st.session_state["validation_errors"] = {"skills": "Please select or add at least one skill."}
             st.rerun()
         profile["skills"] = skills
         st.session_state["validation_errors"] = {}
@@ -283,17 +333,20 @@ def render_preferences_step() -> None:
     render_progress(3)
     with st.container(border=True):
         st.subheader("Work preferences")
-        st.markdown('<div class="step-note">Set your location and work arrangement. You can leave the defaults if you are flexible.</div>', unsafe_allow_html=True)
-        st.write("")
+        st.markdown(
+            '<div class="step-note">Set your preferred location and work arrangement. Leave the defaults if you are open to any option.</div>',
+            unsafe_allow_html=True,
+        )
 
         with st.form("work_preferences_form"):
-            country = st.selectbox("Where would you like to work?", COUNTRY_OPTIONS, key="country_choice")
+            country = st.selectbox("Preferred country or region", COUNTRY_OPTIONS, key="country_choice")
             st.text_input("City (optional)", key="city_choice", placeholder="Enter a city")
             arrangement = st.selectbox(
-                "What work arrangement do you prefer?",
+                "Preferred work arrangement",
                 ARRANGEMENT_OPTIONS,
                 key="arrangement_choice",
             )
+            st.write("")
             back_col, review_col = st.columns(2)
             go_back = back_col.form_submit_button("Back", use_container_width=True)
             review = review_col.form_submit_button("Review profile", type="primary", use_container_width=True)
@@ -327,24 +380,31 @@ def render_questionnaire() -> None:
 
 
 def render_review() -> None:
-    st.title("Review your profile")
-    st.write("Check your answers before exploring the demo recommendations.")
-    render_profile_summary(st.session_state["profile"])
+    st.subheader("Review your profile")
+    st.markdown(
+        '<div class="step-note">Confirm your answers below before viewing your recommended jobs.</div>',
+        unsafe_allow_html=True,
+    )
+    with st.container(border=True):
+        render_profile_summary(st.session_state["profile"])
+    st.write("")
     edit_col, match_col = st.columns(2)
     if edit_col.button("Edit answers", use_container_width=True):
         st.session_state["screen"] = "questionnaire"
         st.session_state["step"] = 1
         st.rerun()
-    if match_col.button("Find my matches", type="primary", use_container_width=True):
+    if match_col.button("Find matching jobs", type="primary", use_container_width=True):
         st.session_state["screen"] = "results"
         st.rerun()
 
 
 def clear_result_filters() -> None:
     st.session_state["filter_query"] = ""
+    st.session_state["filter_location"] = "Any location"
     st.session_state["filter_arrangement"] = "Any"
     st.session_state["filter_experience"] = "Any"
     st.session_state["filter_job_type"] = "Any"
+    st.session_state["filter_min_score"] = 0
     st.session_state["filter_sort"] = "Best match"
 
 
@@ -353,28 +413,47 @@ def render_results() -> None:
     summary_location = profile.get("country", "Any location") or "Any location"
     if profile.get("city"):
         summary_location = f"{profile['city']}, {summary_location}"
-    results_title, edit_action = st.columns([4, 1])
+
+    results_title, edit_action = st.columns([4, 1.1])
     with results_title:
-        st.title("Recommended jobs")
+        st.subheader("Recommended jobs")
         st.caption(
-            f"For {profile.get('target_role') or 'your target role'} · "
-            f"{summary_location} · "
+            f"Tailored for {profile.get('target_role') or 'your target role'}  ·  "
+            f"{summary_location}  ·  "
             f"{'Any arrangement' if profile.get('work_preference') == 'Any' else profile.get('work_preference')}"
         )
     with edit_action:
-        if st.button("Edit preferences", key="edit_preferences", use_container_width=True):
+        if st.button("Edit profile", key="edit_preferences", use_container_width=True):
             st.session_state["screen"] = "questionnaire"
             st.session_state["step"] = 1
             st.rerun()
 
+    try:
+        with loading_state("Loading tailored jobs from MongoDB..."):
+            all_jobs = fetch_jobs_from_mongo()
+    except Exception as exc:
+        retry = render_error_state(
+            f"Could not connect to MongoDB ({exc}). Make sure MongoDB is running on localhost:27017.",
+            retry_key="retry_mongo_recommendations",
+        )
+        if retry:
+            st.rerun()
+        return
+
+    job_locations = sorted({job["location"] for job in all_jobs if job.get("location")})
     with st.sidebar:
-        st.header("Filter recommendations")
-        st.caption("Refine the demo results without changing your saved profile.")
+        st.subheader("Filter jobs")
+        st.caption("Refine your matches without changing your profile.")
         st.divider()
-        st.text_input("Job title or company", key="filter_query", placeholder="Search demo jobs")
+        st.text_input("Job role, company, or skill", key="filter_query", placeholder="Search title, company, or skill")
+        location_options = ["Any location", *sorted(set(COUNTRY_OPTIONS[1:] + job_locations))]
+        if st.session_state["filter_location"] not in location_options:
+            st.session_state["filter_location"] = "Any location"
+        st.selectbox("Location", location_options, key="filter_location")
         st.selectbox("Work arrangement", FILTER_ARRANGEMENTS, key="filter_arrangement")
         st.selectbox("Experience level", FILTER_EXPERIENCE, key="filter_experience")
         st.selectbox("Job type", FILTER_JOB_TYPES, key="filter_job_type")
+        st.slider("Minimum match score (%)", 0, 100, step=5, key="filter_min_score")
         st.selectbox("Sort by", ["Best match", "Most recent"], key="filter_sort")
         st.button("Clear filters", on_click=clear_result_filters, use_container_width=True)
 
@@ -385,27 +464,36 @@ def render_results() -> None:
         "job_type": st.session_state["filter_job_type"],
         "sort_by": st.session_state["filter_sort"],
     }
-    try:
-        with loading_state("Preparing demo recommendations..."):
-            recommendations = get_recommendations(profile, filters)
-    except Exception:
-        retry = render_error_state(
-            "Recommendations could not be prepared. Retry or edit your profile and try again.",
-            retry_key="retry_demo_recommendations",
-        )
-        if retry:
-            st.rerun()
+
+    if not all_jobs:
+        st.info("No jobs are stored in MongoDB yet. Once jobs are ingested into `linkedin_job_recommender.jobs`, they will appear here.")
         return
 
-    st.caption(f"DEMO RESULTS  ·  {len(recommendations)} jobs found")
-    if not recommendations:
-        st.info(
-            "No jobs match the current profile and filters. Edit your preferences or clear filters to explore the demo records. "
-            "The demo does not silently relax your choices."
-        )
+    filtered_jobs = filter_mongo_jobs(all_jobs, filters, location_filter=st.session_state["filter_location"])
+    min_score = int(st.session_state["filter_min_score"])
+    scored = [(job, compute_match_score(profile, job)) for job in filtered_jobs]
+    scored = [(job, score) for job, score in scored if score >= min_score]
+    if st.session_state["filter_sort"] == "Most recent":
+        scored.sort(key=lambda item: (item[0].get("date_posted", ""), item[1]), reverse=True)
+    else:
+        scored.sort(key=lambda item: (item[1], item[0].get("date_posted", "")), reverse=True)
+
+    strong_matches = sum(1 for _, score in scored if score >= 75)
+    remote_roles = sum(1 for job, _ in scored if job.get("work_arrangement") == "Remote")
+    render_kpi_row(
+        [
+            ("Available Matches", str(len(scored))),
+            ("Strong Matches (75%+)", str(strong_matches)),
+            ("Remote Opportunities", str(remote_roles)),
+        ]
+    )
+
+    if not scored:
+        st.info("No jobs match your current sidebar filters. Try clearing filters or lowering the minimum match score.")
         return
-    for job in recommendations:
-        render_job_card(job, profile)
+
+    for job, score in scored:
+        render_job_card(job, profile, match_score=score)
 
 
 def main() -> None:
@@ -413,13 +501,20 @@ def main() -> None:
         page_title="LinkedIn Job Recommender",
         page_icon=None,
         layout="wide",
-        initial_sidebar_state="collapsed",
+        initial_sidebar_state="auto",
     )
     apply_styles()
     initialize_state()
-    render_app_header()
 
     screen = st.session_state["screen"]
+    badge_map = {
+        "welcome": "Career Discovery",
+        "questionnaire": f"Step {st.session_state['step']} of 3",
+        "review": "Profile Review",
+        "results": "Your Matches",
+    }
+    render_app_header(badge_text=badge_map.get(screen, "Career Discovery"))
+
     if screen == "welcome":
         render_welcome()
     elif screen == "questionnaire":

@@ -74,6 +74,11 @@ python -m pip check
 python -m streamlit run scraper/app.py
 ```
 
+run the frontend
+```bash
+python -m streamlit run frontend/app.py
+```
+
 ### MongoDB Market Dashboard
 
 The MongoDB-backed job explorer and market charts are a separate app from the

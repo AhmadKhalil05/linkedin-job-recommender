@@ -1,5 +1,6 @@
 """MongoDB-backed job explorer and market trends dashboard."""
 
+import html
 from datetime import date, datetime, time, timedelta, timezone
 import os
 import re
@@ -16,10 +17,106 @@ PAGE_SIZE_OPTIONS = [25, 50, 100]
 
 st.set_page_config(
     page_title="LinkedIn Market Analytics",
-    page_icon="📊",
+    page_icon=None,
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+def apply_dashboard_styles() -> None:
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap');
+
+        :root {
+          --bg: #FFFFFF;
+          --bg-subtle: #FAFAFA;
+          --border: #E5E7EB;
+          --ink: #111827;
+          --muted: #6B7280;
+        }
+
+        html, body, [class*="css"], .stApp {
+          font-family: 'IBM Plex Sans Arabic', 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+          color: var(--ink);
+          background-color: var(--bg);
+        }
+
+        [data-testid="stHeader"] {
+          background: rgba(255, 255, 255, 0.92);
+          backdrop-filter: blur(8px);
+          border-bottom: 1px solid var(--border);
+        }
+
+        [data-testid="stSidebar"] {
+          background-color: var(--bg-subtle);
+          border-right: 1px solid var(--border);
+        }
+
+        [data-testid="stMetric"] {
+          background: #FFFFFF;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          padding: 0.95rem 1.15rem;
+        }
+
+        [data-testid="stMetricValue"] {
+          color: var(--ink);
+          font-weight: 700;
+        }
+
+        [data-testid="stTabs"] [role="tablist"] {
+          gap: 1.5rem;
+          border-bottom: 1px solid var(--border);
+        }
+
+        [data-testid="stTabs"] button[role="tab"] {
+          font-weight: 600;
+          color: var(--muted);
+        }
+
+        [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+          color: var(--ink);
+          border-bottom-color: var(--ink);
+        }
+
+        .dash-hero {
+          direction: rtl;
+          text-align: right;
+          padding-bottom: 1.1rem;
+          border-bottom: 1px solid var(--border);
+          margin-bottom: 1.25rem;
+        }
+
+        .dash-badge {
+          display: inline-block;
+          padding: 0.22rem 0.65rem;
+          border-radius: 999px;
+          background: var(--bg-subtle);
+          border: 1px solid var(--border);
+          color: var(--ink);
+          font-size: 0.72rem;
+          font-weight: 600;
+          margin-bottom: 0.5rem;
+        }
+
+        .dash-title {
+          font-size: 1.55rem;
+          font-weight: 700;
+          color: var(--ink);
+          margin: 0;
+        }
+
+        .dash-sub {
+          font-size: 0.88rem;
+          color: var(--muted);
+          margin-top: 0.25rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def env_value(name: str, default: str) -> str:
@@ -196,11 +293,20 @@ def render_jobs(collection, query: dict, page_size: int) -> None:
 
 
 def main() -> None:
+    apply_dashboard_styles()
     uri = env_value("MONGODB_URI", DEFAULT_MONGODB_URI)
     database_name = env_value("MONGODB_DATABASE", DEFAULT_MONGODB_DATABASE)
 
-    st.title("لوحة وظائف وسوق العمل")
-    st.caption(f"بحث وتحليلات من MongoDB · قاعدة البيانات: `{database_name}`")
+    st.markdown(
+        f"""
+        <div class="dash-hero">
+          <div class="dash-badge">MongoDB Live Analytics</div>
+          <h1 class="dash-title">لوحة وظائف وسوق العمل</h1>
+          <div class="dash-sub">بحث وتحليلات فورية من MongoDB · قاعدة البيانات: <code>{html.escape(database_name)}</code></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     try:
         client = get_client(uri)

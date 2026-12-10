@@ -1,156 +1,124 @@
 package com.linkedin.recommender.kafkaProducer
 
-import org.apache.kafka.clients.producer._
+import com.linkedin.recommender.common.Settings
+import org.apache.kafka.clients.producer.{KafkaProducer, ProducerConfig, ProducerRecord}
+import org.apache.kafka.common.serialization.StringSerializer
 import org.json.JSONObject
 
-import java.io.File
-import java.nio.charset.StandardCharsets
-import java.util.Properties
-import java.util.concurrent.atomic.AtomicInteger
-import scala.io.Source
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path, Paths}
+import java.util.{Properties, UUID}
+import java.util.concurrent.TimeUnit
+import scala.util.Try
 
 /**
- * Kafka producer that streams raw job events from the scraper JSONL outbox
- * (`scraper/data/events.jsonl`) unchanged into the `raw-jobs` topic.
+ * Sends every line of scraper/data/events.jsonl, unchanged, to the raw-jobs topic.
  *
- * Downstream Spark Streaming 1 handles Bloom-filter deduplication before
- * forwarding unique records to `clean-jobs` and MongoDB.
+ * Usage: SimpleKafkaProducer [events.jsonl] [limit] [delayMs] [--follow] [--checkpoint file]
+ *   limit 0 = no limit, --follow = keep waiting for new lines, --checkpoint = where to save progress.
+ *
+ * Progress (a byte offset) is saved only after Kafka acknowledges a batch, so no event is skipped.
+ * If an event is ever sent twice, Stream 1 skips it because the event keeps its _event_id.
  */
-class SimpleKafkaProducer(bootstrapServers: String = null) extends AutoCloseable {
-  private val producer: KafkaProducer[String, String] =
-    new KafkaProducer[String, String](SimpleKafkaProducer.getProducerProperties(bootstrapServers))
-
-  /** Publishes a raw JSON payload to `topic` keyed by `key` for partition affinity. */
-  def sendRawMessage(
-      topic: String,
-      key: String,
-      payload: String,
-      onSuccess: () => Unit = () => (),
-      onError: Throwable => Unit = _ => ()
-  ): Unit = {
-    val record = new ProducerRecord[String, String](topic, key, payload)
-    producer.send(
-      record,
-      (metadata: RecordMetadata, e: Exception) => {
-        if (e != null) {
-          System.err.println(s"✗ [KAFKA PRODUCER ERROR] Failed to send '$key' to $topic: ${e.getMessage}")
-          onError(e)
-        } else {
-          println(
-            s"✓ [KAFKA PRODUCER] Published job '$key' -> '$topic' " +
-              s"[partition ${metadata.partition()} @ offset ${metadata.offset()}]"
-          )
-          onSuccess()
-        }
-      }
-    )
-  }
-
-  /** Convenience overload for publishing a `JSONObject` to a topic. */
-  def sendMessage(topic: String, key: String, message: JSONObject): Unit =
-    sendRawMessage(topic, key, message.toString)
-
-  /** Extracts a stable partition key (`id`, then `job_url`) and publishes `job` unchanged. */
-  def sendJob(job: JSONObject, topic: String = SimpleKafkaProducer.getJobsTopic()): Unit = {
-    val key = SimpleKafkaProducer.extractKey(job)
-    sendRawMessage(topic, key, job.toString)
-  }
-
-  def flush(): Unit = producer.flush()
-
-  override def close(): Unit = producer.close()
-}
-
 object SimpleKafkaProducer {
+  private val BatchLines = 100
+  private val MaxReadBytes = 16 * 1024 * 1024
 
-  val DefaultTopic: String = "raw-jobs"
-  val DefaultEventsPath: String = "scraper/data/events.jsonl"
-
-  def getJobsTopic(): String =
-    Option(System.getenv("KAFKA_TOPIC")).filter(_.nonEmpty).getOrElse(DefaultTopic)
-
-  def getBootstrapServers(overrideServers: String = null): String =
-    Option(overrideServers)
-      .filter(_.nonEmpty)
-      .orElse(Option(System.getenv("KAFKA_BOOTSTRAP_SERVERS")).filter(_.nonEmpty))
-      .getOrElse("localhost:9092")
-
-  def getProducerProperties(bootstrapServers: String = null): Properties = {
+  // Only non-default settings are listed; retries, delivery timeout and batch size use Kafka defaults.
+  private def properties(): Properties = {
     val props = new Properties()
-    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, getBootstrapServers(bootstrapServers))
-    props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer")
-    props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer")
-    props.put(ProducerConfig.ACKS_CONFIG, "1")
-    props.put(ProducerConfig.RETRIES_CONFIG, "3")
-    props.put(ProducerConfig.BATCH_SIZE_CONFIG, "16384")
+    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, Settings.requireEnv("KAFKA_BOOTSTRAP_SERVERS"))
+    props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
+    props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
+    props.put(ProducerConfig.ACKS_CONFIG, "all")
+    props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true")
+    props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "lz4")
     props.put(ProducerConfig.LINGER_MS_CONFIG, "5")
     props
   }
 
-  def extractKey(job: JSONObject): String =
-    Option(job.optString("id")).filter(_.nonEmpty)
-      .orElse(Option(job.optString("job_url")).filter(_.nonEmpty))
-      .getOrElse(java.util.UUID.randomUUID().toString)
+  /** Kafka key = job id (or job_url), so all events of one job land in the same partition. */
+  private def keyOf(line: String): String = {
+    val job = new JSONObject(line)
+    Seq(job.optString("id"), job.optString("job_url")).find(_.nonEmpty)
+      .getOrElse(UUID.randomUUID().toString)
+  }
 
-  /**
-   * Usage: SimpleKafkaProducer [eventsPath] [limit] [delayMs]
-   *   eventsPath: path to JSONL outbox (default: scraper/data/events.jsonl)
-   *   limit:      max records to publish, <= 0 means all (default: 0)
-   *   delayMs:    pacing delay between records in ms (default: 50)
-   */
-  def main(args: Array[String]): Unit = {
-    val eventsPath = args.lift(0).filter(_.nonEmpty).getOrElse(DefaultEventsPath)
-    val limit = args.lift(1).flatMap(s => scala.util.Try(s.toInt).toOption).getOrElse(0)
-    val delayMs = args.lift(2).flatMap(s => scala.util.Try(s.toLong).toOption).getOrElse(50L)
-
-    val topic = getJobsTopic()
-    val bootstrap = getBootstrapServers()
-    val file = new File(eventsPath)
-
-    println("=" * 70)
-    println("        LINKEDIN RECOMMENDER - KAFKA RAW-JOBS PRODUCER")
-    println("=" * 70)
-    println(s"[*] Bootstrap servers : $bootstrap")
-    println(s"[*] Target topic      : $topic")
-    println(s"[*] Source file       : ${file.getPath}")
-    println(s"[*] Limit             : ${if (limit > 0) limit.toString else "all"}")
-    println(s"[*] Pacing delay      : ${delayMs}ms\n")
-
-    if (!file.exists()) {
-      System.err.println(s"✗ Source file not found: ${file.getPath}")
-      System.exit(1)
-    }
-
-    val sentCount = new AtomicInteger(0)
-    val errorCount = new AtomicInteger(0)
-    val producer = new SimpleKafkaProducer(bootstrap)
-    val source = Source.fromFile(file, StandardCharsets.UTF_8.name())
-
+  /** Up to `max` complete lines from byte `offset`, plus the offset after them. A line without '\n' is still being written, so it waits. */
+  private def readLines(path: Path, offset: Long, max: Int): (Vector[String], Long) = {
+    val file = new RandomAccessFile(path.toFile, "r")
     try {
-      val lines = source.getLines().map(_.trim).filter(_.nonEmpty)
-      val selected = if (limit > 0) lines.take(limit) else lines
-
-      selected.foreach { line =>
-        val json = new JSONObject(line)
-        val key = extractKey(json)
-        // Publish raw JSONL line unchanged so JobSchema.rawJobSchema matches 1:1.
-        producer.sendRawMessage(
-          topic,
-          key,
-          line,
-          onSuccess = () => { val _ = sentCount.incrementAndGet() },
-          onError = _ => { val _ = errorCount.incrementAndGet() }
-        )
-        if (delayMs > 0) Thread.sleep(delayMs)
+      val bytes = new Array[Byte](math.min(file.length - offset, MaxReadBytes.toLong).toInt)
+      file.seek(offset)
+      file.readFully(bytes)
+      val lines = Vector.newBuilder[String]
+      var start = 0
+      var count = 0
+      for (i <- bytes.indices if count < max && bytes(i) == '\n') {
+        lines += new String(bytes, start, i - start, UTF_8)
+        start = i + 1
+        count += 1
       }
+      require(count > 0 || bytes.length < MaxReadBytes, "A JSONL line is larger than 16 MiB")
+      (lines.result(), offset + start)
+    } finally file.close()
+  }
 
-      producer.flush()
-      println("\n" + "=" * 70)
-      println(s"✓ Finished publishing to '$topic': ${sentCount.get()} succeeded, ${errorCount.get()} failed.")
-      println("=" * 70)
-    } finally {
-      source.close()
-      producer.close()
+  private def loadOffset(cursor: Path): Long =
+    Try(new JSONObject(new String(Files.readAllBytes(cursor), UTF_8)).getLong("offset")).getOrElse(0L)
+
+  private def saveOffset(cursor: Path, offset: Long): Unit = {
+    Files.createDirectories(cursor.toAbsolutePath.getParent)
+    Files.write(cursor, new JSONObject().put("offset", offset).toString.getBytes(UTF_8))
+  }
+
+  def main(args: Array[String]): Unit = {
+    val positional = args.takeWhile(!_.startsWith("--"))
+    val source = Paths.get(positional.lift(0).getOrElse(Settings.requireEnv("JOBSTREAM_EVENTS_PATH"))).toAbsolutePath.normalize()
+    val limit = positional.lift(1).map(_.toLong).getOrElse(0L)
+    val delayMs = positional.lift(2).map(_.toLong).getOrElse(50L)
+    val follow = args.contains("--follow")
+    val cursor = args.indexOf("--checkpoint") match {
+      case -1 => if (follow) Some(Paths.get(Settings.requireEnv("STREAM_CHECKPOINT_ROOT"), "producer-cursor.json")) else None
+      case i => Some(Paths.get(args(i + 1)))
     }
+    val topic = Settings.requireEnv("KAFKA_RAW_TOPIC")
+    val producer = new KafkaProducer[String, String](properties())
+    var offset = cursor.map(loadOffset).getOrElse(0L)
+    var sent = 0L
+    var finished = false
+    println(s"[Producer] $source -> $topic; follow=$follow; start byte=$offset")
+    try {
+      while (!finished && (limit <= 0 || sent < limit)) {
+        if (!Files.exists(source)) {
+          require(follow, s"File not found: $source")
+          Thread.sleep(1000)
+        } else {
+          if (Files.size(source) < offset) {
+            System.err.println("[Producer] File is smaller than the saved offset; starting again from byte 0.")
+            offset = 0L
+          }
+          val max = if (limit > 0) math.min(BatchLines.toLong, limit - sent).toInt else BatchLines
+          val (lines, nextOffset) = readLines(source, offset, max)
+          if (lines.isEmpty) {
+            if (follow) Thread.sleep(1000) else finished = true
+          } else {
+            val records = lines.filter(_.trim.nonEmpty)
+            val acks = records.map { line =>
+              val ack = producer.send(new ProducerRecord[String, String](topic, keyOf(line), line))
+              if (delayMs > 0) Thread.sleep(delayMs)
+              ack
+            }
+            acks.foreach(_.get(120, TimeUnit.SECONDS)) // Wait for Kafka before saving progress.
+            offset = nextOffset
+            cursor.foreach(saveOffset(_, offset))
+            sent += records.size
+            println(s"[Producer] acknowledged=${records.size} total=$sent committed_byte=$offset")
+          }
+        }
+      }
+      println(s"[Producer] Completed: $sent acknowledged records.")
+    } finally producer.close()
   }
 }

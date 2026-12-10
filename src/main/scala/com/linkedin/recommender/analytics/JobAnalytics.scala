@@ -1,218 +1,102 @@
 package com.linkedin.recommender.analytics
 
+import com.linkedin.recommender.analytics.market.{JobFeatures, JobReader, MarketSnapshot}
+import com.linkedin.recommender.common.{Settings, Spark}
 import com.linkedin.recommender.mongo.MongoStorage
-import com.linkedin.recommender.kafkaConsumer.RawJobStream
+import com.mongodb.client.model.{Filters, ReplaceOptions, UpdateOptions}
+import org.apache.spark.sql.SparkSession
+import org.apache.spark.storage.StorageLevel
+import org.bson.{Document => MongoDocument}
+import org.mongodb.scala.bson.collection.immutable.Document
+import org.mongodb.scala.model.Sorts
 
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Paths}
+import java.util.Date
 import scala.concurrent.Await
 import scala.concurrent.duration._
+import scala.util.control.NonFatal
 
+/**
+ * Spark SQL batch job: jobs -> one market snapshot per source mode -> analytics_snapshots.
+ * With --watch it keeps running and refreshes when asked (pipeline.py analytics) or when jobs change.
+ */
 object JobAnalytics {
+  private val Timeout = 30.seconds
+  private val Modes = Seq(None, Some("live"), Some("replay"), Some("import"), Some("unknown"))
+  private val MinIntervalMs = 300 * 1000L
+  private lazy val RequestFile = Paths.get(Settings.requireEnv("ANALYTICS_TRIGGER_FILE"))
+
+  /** Status shown on the Pipeline Monitor page. */
+  private def report(status: String, fields: MongoDocument = new MongoDocument()): Unit = {
+    fields.append("status", status).append("kind", "batch").append("reported_at", new Date())
+    val statuses = MongoStorage.database.getCollection[MongoDocument]("pipeline_status")
+    Await.result(statuses.updateOne(Filters.eq("_id", "batch-analytics"),
+      new MongoDocument("$set", fields), new UpdateOptions().upsert(true)).toFuture(), Timeout)
+  }
+
+  private def run(spark: SparkSession): Unit = {
+    val started = System.nanoTime()
+    report("running", new MongoDocument("error", null))
+    val jobs = JobFeatures.prepare(JobReader.read(spark), JobFeatures.loadCatalog()).persist(StorageLevel.MEMORY_AND_DISK)
+    try {
+      jobs.count() // Read MongoDB once; every mode below reuses this data.
+      val generated = new Date()
+      val snapshots = MongoStorage.database.getCollection[MongoDocument]("analytics_snapshots")
+      Modes.foreach { mode =>
+        val modeStarted = System.nanoTime()
+        val snapshot = MarketSnapshot.build(spark, jobs, mode, generated)
+        snapshot.append("duration_seconds", (System.nanoTime() - modeStarted) / 1e9)
+        Await.result(snapshots.replaceOne(Filters.eq("_id", snapshot.getString("_id")), snapshot,
+          new ReplaceOptions().upsert(true)).toFuture(), Timeout)
+        println(s"[JobAnalytics] Saved ${snapshot.getString("_id")}: ${snapshot.get("source_jobs")} jobs")
+      }
+      report("idle", new MongoDocument("generated_at", generated).append("error", null)
+        .append("duration_seconds", (System.nanoTime() - started) / 1e9))
+    } finally jobs.unpersist()
+  }
+
+  /** Changes when a job is added or updated: job count + latest processed_at. */
+  private def dataSignature(): String = {
+    val count = Await.result(MongoStorage.jobs.countDocuments().head(), Timeout)
+    val latest = Await.result(MongoStorage.jobs.find().projection(Document("processed_at" -> 1))
+      .sort(Sorts.descending("processed_at")).limit(1).toFuture(), Timeout)
+    count + ":" + latest.headOption.flatMap(_.get("processed_at")).map(_.toString).getOrElse("")
+  }
+
+  /** pipeline.py analytics writes a new value into this file to ask for a refresh. */
+  private def refreshRequest(): String =
+    if (Files.exists(RequestFile)) new String(Files.readAllBytes(RequestFile), UTF_8) else ""
 
   def main(args: Array[String]): Unit = {
-
-    // Create Spark Session
-    val spark = RawJobStream.createSpark("Job Market Analytics")
-
-    spark.sparkContext.setLogLevel("WARN")
-
-    import spark.implicits._
-
+    val watch = args.contains("--watch")
+    val spark = Spark.session("Job Market Analytics")
+    var lastSignature, lastRequest = ""
+    var lastRun = 0L
     try {
-
-      // Connect to MongoDB
-      Await.result(MongoStorage.ping(), 30.seconds)
-
-      println("MongoDB connection successful.")
-
-      // Read processed jobs from MongoDB
-      val documents = Await.result(
-        MongoStorage.jobs.find().toFuture(),
-        120.seconds
-      )
-
-      println(s"Loaded ${documents.size} jobs.")
-
-      // Convert MongoDB documents to DataFrame
-      val jobsDF = documents.map { doc =>
-
-        (
-          doc.get("id").map(_.asString().getValue).getOrElse(""),
-          doc.get("title").map(_.asString().getValue).getOrElse(""),
-          doc.get("company").map(_.asString().getValue).getOrElse(""),
-          doc.get("location").map(_.asString().getValue).getOrElse(""),
-          doc.get("skills").map(_.asString().getValue).getOrElse(""),
-          doc.get("job_type").map(_.asString().getValue).getOrElse(""),
-          doc.get("job_level").map(_.asString().getValue).getOrElse(""),
-          doc.get("work_from_home_type")
-            .map(_.asString().getValue).getOrElse(""),
-          doc.get("is_remote")
-            .filter(_.isBoolean)
-            .map(_.asBoolean().getValue)
-        )
-
-      }.toDF(
-        "id",
-        "title",
-        "company",
-        "location",
-        "skills",
-        "job_type",
-        "job_level",
-        "work_from_home_type",
-        "is_remote"
-      )
-
-      // Register temporary SQL table
-      jobsDF.createOrReplaceTempView("jobs")
-
-      // 1. Market Overview
-      println("\n===== MARKET OVERVIEW =====")
-
-      spark.sql("""
-        SELECT
-          COUNT(*) AS total_jobs,
-          COUNT(DISTINCT NULLIF(
-            LOWER(TRIM(company)), ''
-          )) AS total_companies
-        FROM jobs
-      """).show(false)
-
-
-      // 2. Most Demanded Job Titles
-      println("\n===== TOP JOB TITLES =====")
-
-      spark.sql("""
-        SELECT
-          LOWER(TRIM(title)) AS job_title,
-          COUNT(*) AS job_count
-        FROM jobs
-        WHERE TRIM(title) != ''
-        GROUP BY LOWER(TRIM(title))
-        ORDER BY job_count DESC
-        LIMIT 10
-      """).show(false)
-
-
-      // 3. Top Hiring Companies
-      println("\n===== TOP HIRING COMPANIES =====")
-
-      spark.sql("""
-        SELECT
-          LOWER(TRIM(company)) AS company_name,
-          COUNT(*) AS job_count
-        FROM jobs
-        WHERE TRIM(company) != ''
-        GROUP BY LOWER(TRIM(company))
-        ORDER BY job_count DESC
-        LIMIT 10
-      """).show(false)
-
-
-      // 4. Most Demanded Skills
-      println("\n===== MOST DEMANDED SKILLS =====")
-
-      spark.sql("""
-        WITH extracted_skills AS (
-          SELECT
-            id,
-            EXPLODE(SPLIT(skills, ',')) AS skill
-          FROM jobs
-          WHERE TRIM(skills) != ''
-        )
-        SELECT
-          LOWER(TRIM(skill)) AS skill_name,
-          COUNT(DISTINCT id) AS job_count
-        FROM extracted_skills
-        WHERE TRIM(skill) != ''
-        GROUP BY LOWER(TRIM(skill))
-        ORDER BY job_count DESC
-        LIMIT 10
-      """).show(false)
-
-
-      // 5. Job Type Distribution
-      println("\n===== JOB TYPE DISTRIBUTION =====")
-
-      spark.sql("""
-        WITH extracted_types AS (
-          SELECT
-            id,
-            EXPLODE(
-              SPLIT(
-                COALESCE(
-                  NULLIF(TRIM(job_type), ''),
-                  'Not specified'
-                ), ','
-              )
-            ) AS employment_type
-          FROM jobs
-        )
-        SELECT
-          LOWER(TRIM(employment_type)) AS job_type,
-          COUNT(DISTINCT id) AS job_count
-        FROM extracted_types
-        WHERE TRIM(employment_type) != ''
-        GROUP BY LOWER(TRIM(employment_type))
-        ORDER BY job_count DESC
-      """).show(false)
-
-
-      // 6. Experience Level Analysis
-      println("\n===== EXPERIENCE LEVELS =====")
-
-      spark.sql("""
-        SELECT
-          COALESCE(
-            NULLIF(LOWER(TRIM(job_level)), ''),
-            'not specified'
-          ) AS experience_level,
-          COUNT(*) AS job_count
-        FROM jobs
-        GROUP BY COALESCE(
-          NULLIF(LOWER(TRIM(job_level)), ''),
-          'not specified'
-        )
-        ORDER BY job_count DESC
-      """).show(false)
-
-
-      // 7. Work Arrangement Analysis
-      println("\n===== WORK ARRANGEMENT =====")
-
-      spark.sql("""
-        WITH arrangements AS (
-          SELECT
-            CASE
-              WHEN LOWER(work_from_home_type)
-                LIKE '%hybrid%' THEN 'Hybrid'
-              WHEN LOWER(work_from_home_type)
-                LIKE '%remote%' THEN 'Remote'
-              WHEN LOWER(work_from_home_type)
-                LIKE '%on-site%'
-                OR LOWER(work_from_home_type)
-                LIKE '%onsite%' THEN 'On-site'
-              WHEN is_remote = true THEN 'Remote'
-              WHEN is_remote = false THEN 'On-site'
-              ELSE 'Not specified'
-            END AS work_arrangement
-          FROM jobs
-        )
-        SELECT
-          work_arrangement,
-          COUNT(*) AS job_count
-        FROM arrangements
-        GROUP BY work_arrangement
-        ORDER BY job_count DESC
-      """).show(false)
-
-      println("\nJob Market Analytics completed successfully.")
-
+      Await.result(MongoStorage.ensureIndexes(), Timeout)
+      do {
+        val signature = dataSignature()
+        val request = refreshRequest()
+        val dataChanged = signature != lastSignature && System.currentTimeMillis() - lastRun >= MinIntervalMs
+        if (lastRun == 0 || request != lastRequest || dataChanged) {
+          try {
+            run(spark)
+            lastSignature = signature
+            lastRequest = request
+            lastRun = System.currentTimeMillis()
+          } catch {
+            case NonFatal(error) =>
+              report("failed", new MongoDocument("error", error.getClass.getSimpleName + ": batch analytics failed; inspect process log"))
+              if (!watch) throw error
+              Thread.sleep(10000)
+          }
+        } else report("idle")
+        if (watch) Thread.sleep(5000)
+      } while (watch)
     } finally {
-      try {
-        spark.stop()
-      } finally {
-        MongoStorage.close()
-      }
+      spark.stop()
+      MongoStorage.close()
     }
   }
 }

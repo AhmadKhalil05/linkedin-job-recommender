@@ -1,0 +1,9 @@
+[client]
+showErrorLinks = false
+
+[theme]
+base = "light"
+primaryColor = "#145cc5"
+backgroundColor = "#f5f7fb"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#18283f"

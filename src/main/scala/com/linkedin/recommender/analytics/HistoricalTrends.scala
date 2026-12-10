@@ -1,6 +1,6 @@
 package com.linkedin.recommender.analytics
 
-import com.linkedin.recommender.kafkaConsumer.RawJobStream
+import com.linkedin.recommender.common.{Keys, Settings, Spark}
 import com.linkedin.recommender.models.JobSchema
 import com.linkedin.recommender.mongo.MongoStorage
 import com.mongodb.client.model.Filters
@@ -89,16 +89,16 @@ object HistoricalTrends {
 
     val cutoff = Instant.parse(args(0))
     val write = args.contains("--write")
-    val settings = RawJobStream.settingsFromEnv()
+    val settings = Settings()
 
     val windows = TrendStream.WindowSettings(
-      RawJobStream.env("TREND_WINDOW", "10 minutes"),
-      RawJobStream.env("TREND_SLIDE", "5 minutes"),
-      RawJobStream.env("TREND_WATERMARK", "10 minutes")
+      Settings.env("TREND_WINDOW", "10 minutes"),
+      Settings.env("TREND_SLIDE", "5 minutes"),
+      Settings.env("TREND_WATERMARK", "10 minutes")
     )
 
     val spark =
-      RawJobStream.createSpark("Historical Trend Backfill")
+      Spark.session("Historical Trend Backfill")
 
     try {
       Await.result(MongoStorage.ping(), 30.seconds)
@@ -116,7 +116,7 @@ object HistoricalTrends {
       val receiptKey = udf {
         (mode: String, eventId: String) =>
           if (mode == null || eventId == null) null
-          else RawJobStream.identity(cleanTopic, mode, eventId)
+          else Keys.of(cleanTopic, mode, eventId)
       }
 
       val scoped = readReceipts(spark)

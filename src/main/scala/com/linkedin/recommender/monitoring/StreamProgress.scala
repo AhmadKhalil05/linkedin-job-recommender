@@ -1,6 +1,6 @@
 package com.linkedin.recommender.monitoring
 
-import com.linkedin.recommender.kafkaConsumer.RawJobStream.Settings
+import com.linkedin.recommender.common.Settings
 import com.mongodb.client.model.{Filters, UpdateOptions}
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.streaming.StreamingQueryListener

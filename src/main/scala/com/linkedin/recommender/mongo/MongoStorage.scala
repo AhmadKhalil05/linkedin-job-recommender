@@ -1,5 +1,6 @@
 package com.linkedin.recommender.mongo
 
+import com.linkedin.recommender.common.Settings
 import org.bson.conversions.Bson
 import org.mongodb.scala.{MongoClient, MongoCollection, MongoDatabase}
 import org.mongodb.scala.bson.collection.immutable.Document
@@ -11,8 +12,8 @@ import scala.concurrent.Future
 
 /** Shared MongoDB connection and the indexes that the app's queries use. */
 object MongoStorage {
-  lazy val uri: String = sys.env("MONGODB_URI")
-  lazy val databaseName: String = sys.env("MONGODB_DATABASE")
+  lazy val uri: String = Settings.requireEnv("MONGODB_URI")
+  lazy val databaseName: String = Settings.requireEnv("MONGODB_DATABASE")
 
   lazy val client: MongoClient = MongoClient(uri)
   lazy val database: MongoDatabase = client.getDatabase(databaseName)

@@ -58,20 +58,4 @@ object JobSchema {
     .add("_run_id", StringType, nullable = true)
     .add("_event_id", StringType, nullable = true)
     .add("_sequence", LongType, nullable = true)
-
-  /**
-   * Stream parsing schema used for watermarking and sliding window aggregations.
-   */
-  val streamProcessingSchema: StructType = new StructType()
-    .add("id", StringType, nullable = true)
-    .add("job_url", StringType, nullable = true)
-    .add("title", StringType, nullable = true)
-    .add("company", StringType, nullable = true)
-    .add("location", StringType, nullable = true)
-    .add("date_posted", TimestampType, nullable = true)
-    .add("search_keyword", StringType, nullable = true)
-    .add("timestamp", TimestampType, nullable = true)
-    .add("source_timestamp", TimestampType, nullable = true)
-    .add("_event_id", StringType, nullable = true)
-    .add("_sequence", LongType, nullable = true)
 }

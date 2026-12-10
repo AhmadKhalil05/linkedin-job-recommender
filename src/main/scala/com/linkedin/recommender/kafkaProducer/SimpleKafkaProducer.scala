@@ -1,14 +1,13 @@
 package com.linkedin.recommender.kafkaProducer
 
 import com.linkedin.recommender.common.Settings
-import org.apache.kafka.clients.producer.{KafkaProducer, ProducerConfig, ProducerRecord}
-import org.apache.kafka.common.serialization.StringSerializer
+import org.apache.kafka.clients.producer.{KafkaProducer, ProducerRecord}
 import org.json.JSONObject
 
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, Paths}
-import java.util.{Properties, UUID}
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import scala.util.Try
 
@@ -24,19 +23,6 @@ import scala.util.Try
 object SimpleKafkaProducer {
   private val BatchLines = 100
   private val MaxReadBytes = 16 * 1024 * 1024
-
-  // Only non-default settings are listed; retries, delivery timeout and batch size use Kafka defaults.
-  private def properties(): Properties = {
-    val props = new Properties()
-    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, Settings.requireEnv("KAFKA_BOOTSTRAP_SERVERS"))
-    props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
-    props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
-    props.put(ProducerConfig.ACKS_CONFIG, "all")
-    props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true")
-    props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "lz4")
-    props.put(ProducerConfig.LINGER_MS_CONFIG, "5")
-    props
-  }
 
   /** Kafka key = job id (or job_url), so all events of one job land in the same partition. */
   private def keyOf(line: String): String = {
@@ -84,7 +70,7 @@ object SimpleKafkaProducer {
       case i => Some(Paths.get(args(i + 1)))
     }
     val topic = Settings.requireEnv("KAFKA_RAW_TOPIC")
-    val producer = new KafkaProducer[String, String](properties())
+    val producer = new KafkaProducer[String, String](Settings.kafkaProducerProperties(lingerMs = "5"))
     var offset = cursor.map(loadOffset).getOrElse(0L)
     var sent = 0L
     var finished = false

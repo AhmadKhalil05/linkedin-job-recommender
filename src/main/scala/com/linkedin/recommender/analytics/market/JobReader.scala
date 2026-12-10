@@ -8,7 +8,7 @@ import org.json.{JSONArray, JSONObject}
 /** Reads the jobs collection into Spark with a fixed schema; MongoDB converts dates and numbers first. */
 object JobReader {
   private val TextFields = Seq("id", "title", "company", "location", "skills", "description", "job_type", "job_level",
-    "work_from_home_type", "date_posted", "timestamp", "processed_at", "currency", "interval", "_ingestion_mode", "job_url")
+    "work_from_home_type", "date_posted", "currency", "interval", "_ingestion_mode")
   private val NumberFields = Seq("min_amount", "max_amount")
 
   private val schema = StructType(

@@ -3,8 +3,7 @@ package com.linkedin.recommender.kafkaConsumer
 import com.linkedin.recommender.common.{Keys, Settings, Spark}
 import com.linkedin.recommender.mongo.MongoStorage
 import com.linkedin.recommender.monitoring.StreamProgress
-import org.apache.kafka.clients.producer.{KafkaProducer, ProducerConfig, ProducerRecord}
-import org.apache.kafka.common.serialization.StringSerializer
+import org.apache.kafka.clients.producer.{KafkaProducer, ProducerRecord}
 import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.streaming.{StreamingQuery, Trigger}
@@ -13,7 +12,6 @@ import org.bson.{Document => MongoDocument}
 import org.mongodb.scala.MongoClient
 
 import java.time.Duration
-import java.util.Properties
 import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 import scala.concurrent.Await
@@ -25,26 +23,13 @@ object RawJobStream {
 
   private final case class Pending(key: String, jobId: String, payload: String)
 
-  // Only non-default settings are listed; retries and timeouts use Kafka defaults.
-  private def producerProperties(settings: Settings): Properties = {
-    val props = new Properties()
-    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, settings.bootstrapServers)
-    props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
-    props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
-    props.put(ProducerConfig.ACKS_CONFIG, "all")
-    props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true")
-    props.put(ProducerConfig.LINGER_MS_CONFIG, "10")
-    props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "lz4")
-    props
-  }
-
   private def processPartition(settings: Settings, rows: Iterator[Row]): Unit = {
     if (!rows.hasNext) return
     val client = MongoClient(settings.mongoUri)
     val database = client.getDatabase(settings.database)
     val jobs = database.getCollection[MongoDocument]("jobs")
     val ledger = new EventLedger(database.getCollection[MongoDocument]("stream_events"))
-    val producer = new KafkaProducer[String, String](producerProperties(settings))
+    val producer = new KafkaProducer[String, String](Settings.kafkaProducerProperties("10", settings.bootstrapServers))
     var sent, skipped = 0L
     try {
       rows.grouped(settings.writeBatchSize).foreach { chunk =>

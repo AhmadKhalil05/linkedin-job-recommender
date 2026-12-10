@@ -138,7 +138,7 @@ reports are best effort; a stale report is not proof that a process is alive.
 ## Demonstration sequence
 
 1. Start existing MongoDB, Kafka and processing; verify Pipeline Monitor reports
-   fresh query progress. Inspect `python scripts/smoke_check.py` if needed.
+   fresh query progress. Inspect `python pipeline.py health` if needed.
 2. In Explorer, open one real job. Explain job ID, event ID, observation time,
    publication date, source and missing fields.
 3. Complete the three-step profile. Open a recommendation's factors and source

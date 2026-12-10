@@ -89,7 +89,7 @@ def render_explorer(mode):
 
 
 def request_analytics():
-    from scripts.pipeline import Manager
+    from pipeline import Manager
     try:
         result = Manager().start_service("analytics", watch=True)
         st.success(result)
@@ -221,7 +221,7 @@ def render_quality(mode):
 
 
 def render_pipeline():
-    from scripts.pipeline import Manager
+    from pipeline import Manager
     st.subheader("Pipeline Monitor")
     st.caption("Operational metrics use all ingestion sources. MongoDB and Kafka remain independent services; process controls apply to programs started by this local launcher.")
     manager = Manager()

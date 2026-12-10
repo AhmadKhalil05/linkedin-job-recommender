@@ -75,5 +75,5 @@ skipped, rather than pretending they ran. Keep your ordinary application databas
 configured with `MONGODB_URI` / `MONGODB_DATABASE` for the read-only smoke check:
 
 ```bash
-python scripts/smoke_check.py
+python pipeline.py health
 ```

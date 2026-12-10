@@ -138,15 +138,16 @@ python -m streamlit run dashboard/data_app.py --server.address="$STREAMLIT_SERVE
 
 ## Runnable JAR (Alternative to `sbt runMain`)
 
-All Scala components share one entry point, `com.linkedin.recommender.Main`. Build the fat JAR once:
+All Scala/Spark components share one entry point, `com.linkedin.recommender.Main`. Build the fat JAR once (with JDK 17):
 
 ```bash
 sbt assembly   # -> target/scala-2.12/linkedin-srs.jar
 ```
 
-Then run any component by subcommand (with `.env` loaded):
+Run any component by subcommand (with `.env` loaded):
 
 ```bash
+# macOS / Linux
 JAR="java --add-exports=java.base/sun.nio.ch=ALL-UNNAMED -jar target/scala-2.12/linkedin-srs.jar"
 $JAR init                                   # MongoInit
 $JAR producer scraper/data/events.jsonl 0 0 --follow --checkpoint checkpoints/producer-cursor.json
@@ -156,27 +157,43 @@ $JAR analytics --watch                      # JobAnalytics
 $JAR benchmark                              # BloomBenchmark
 ```
 
-Run it with no arguments to list the commands.
+On Windows PowerShell:
+
+```powershell
+& "$env:JAVA_HOME\bin\java.exe" --add-exports=java.base/sun.nio.ch=ALL-UNNAMED -jar target/scala-2.12/linkedin-srs.jar init
+```
+
+Run it with no arguments to list the commands. Note that the JAR covers the JVM/Spark/Kafka/MongoDB components only; the Python collector (`scraper/collector.py`) and Streamlit UIs (`app.py`, `dashboard/data_app.py`) run with Python.
 
 ---
 
-## Single-Command Launcher (Alternative)
+## Single-Command Launcher (`pipeline.py`)
 
-If you prefer managing Stream 1, Stream 2, the Kafka producer, batch analytics, and the User Workspace UI from one terminal:
+`pipeline.py` (works on both macOS/Linux and Windows) manages Stream 1 (`raw`), Stream 2 (`trends`), the Kafka `producer`, batch `analytics`, the User Workspace `ui` (`8501`), and the Operator Data `console` (`8502`) from one terminal. When `target/scala-2.12/linkedin-srs.jar` is present and up to date, it runs the JAR directly via `java -jar` instead of `sbt runMain`.
+
+macOS / Linux:
 
 ```bash
 set -a && source .env && set +a
-python scripts/pipeline.py start            # assumes MongoDB & Kafka are already up
-python scripts/pipeline.py start --infrastructure  # also starts Docker Kafka (+ Mongo if needed)
+python pipeline.py start            # assumes MongoDB & Kafka are already up
+python pipeline.py start --infrastructure  # also starts Docker Kafka (+ Mongo if needed)
+```
+
+Windows PowerShell:
+
+```powershell
+Get-Content .env | ForEach-Object { if ($_ -match '^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') } }
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17.0.12"
+.\.venv\Scripts\python.exe pipeline.py start
 ```
 
 Management commands:
 
 ```bash
-python scripts/pipeline.py status
-python scripts/smoke_check.py
-python scripts/pipeline.py analytics        # request an analytics refresh
-python scripts/pipeline.py stop
+python pipeline.py status
+python pipeline.py health
+python pipeline.py analytics        # request an analytics refresh
+python pipeline.py stop
 ```
 
 Logs are written to `PIPELINE_RUNTIME_DIR/logs` (`runtime/logs` by default in `.env`). Avoid running a manual `sbt runMain` stream alongside the launcher-managed copy.

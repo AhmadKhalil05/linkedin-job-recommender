@@ -1,7 +1,6 @@
 """Configuration, single-worker lifecycle, and migration of the previous local file."""
 
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -49,11 +48,25 @@ def worker_lock(data_dir, name="collector.lock"):
     path = Path(data_dir) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise BlockingIOError("Worker lock is held") from error
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def worker_alive(data_dir):
@@ -182,10 +195,11 @@ def start_collector(store, config=None):
         })
         try:
             with (store.data_dir / "worker.log").open("ab") as log:
+                popen_kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
                 process = subprocess.Popen(
                     [sys.executable, str(ROOT / "worker.py"), "run", "--data-dir", str(store.data_dir), "--run-id", run_id],
                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                    start_new_session=True,
+                    **popen_kwargs,
                 )
             # Reap the detached process when it exits; never call Streamlit from this thread.
             threading.Thread(target=process.wait, daemon=True).start()

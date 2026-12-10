@@ -1,3 +1,6 @@
+[client]
+showErrorLinks = false
+
 [theme]
 base = "light"
 primaryColor = "#145cc5"

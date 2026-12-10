@@ -15,7 +15,18 @@ import sys
 import time
 import uuid
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parent
+JAR_PATH = ROOT / 'target/scala-2.12/linkedin-srs.jar'
+
+
+def _java_cmd():
+    explicit = os.getenv('PIPELINE_JAVA_CMD', '').strip()
+    if explicit:
+        return explicit
+    java_home = os.getenv('JAVA_HOME', '').strip()
+    if java_home:
+        return str(Path(java_home) / 'bin' / ('java.exe' if os.name == 'nt' else 'java'))
+    return shutil.which('java') or 'java'
 
 
 def require_env(name):
@@ -42,7 +53,7 @@ class Manager:
         self.logs = self.runtime / 'logs'
 
     def state_path(self, name):
-        if name not in {'raw', 'trends', 'producer', 'analytics', 'ui'}:
+        if name not in {'raw', 'trends', 'producer', 'analytics', 'ui', 'console'}:
             raise ValueError('Unknown pipeline service')
         return self.runtime / (name + '.json')
 
@@ -54,35 +65,63 @@ class Manager:
 
     @contextmanager
     def lock(self):
-        import fcntl
         self.runtime.mkdir(parents=True, exist_ok=True)
         with (self.runtime / 'manager.lock').open('a+') as file:
-            fcntl.flock(file, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(file, fcntl.LOCK_UN)
+            if os.name == 'nt':
+                import msvcrt
+                file.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    file.seek(0)
+                    msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(file, fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(file, fcntl.LOCK_UN)
 
     def commands(self, watch=True):
         launcher = os.getenv('SBT_LAUNCH_JAR', '').strip()
-        java = os.getenv('PIPELINE_JAVA_CMD', '').strip() or (str(Path(os.environ['JAVA_HOME']) / 'bin/java') if os.getenv('JAVA_HOME') else shutil.which('java') or 'java')
+        java = _java_cmd()
         sbt = [java, '-Dsbt.log.noformat=true', '-Dsbt.supershell=false', '-jar', launcher] if launcher else [shutil.which('sbt') or 'sbt', '-batch']
         base = 'com.linkedin.recommender.'
         events = require_env('JOBSTREAM_EVENTS_PATH')
         # runMain uses sbt's argument parser; quote paths containing spaces.
         quote = lambda value: '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
         cursor = str(Path(require_env('STREAM_CHECKPOINT_ROOT')) / 'producer-cursor.json')
+        addr = require_env('STREAMLIT_SERVER_ADDRESS')
+        port = require_env('STREAMLIT_SERVER_PORT')
+        console_port = os.getenv('STREAMLIT_CONSOLE_PORT', '').strip() or str(int(port) + 1)
         commands = {
             'raw': [*sbt, 'runMain ' + base + 'kafkaConsumer.RawJobStream'],
             'trends': [*sbt, 'runMain ' + base + 'analytics.TrendStream'],
             'producer': [*sbt, f'runMain {base}kafkaProducer.SimpleKafkaProducer {quote(events)} 0 0 --follow --checkpoint {quote(cursor)}'],
             'analytics': [*sbt, 'runMain ' + base + 'analytics.JobAnalytics' + (' --watch' if watch else '')],
-            'ui': [sys.executable, '-m', 'streamlit', 'run', str(ROOT / 'app.py'), '--server.address=' + require_env('STREAMLIT_SERVER_ADDRESS'), '--server.port=' + require_env('STREAMLIT_SERVER_PORT')],
+            'ui': [sys.executable, '-m', 'streamlit', 'run', str(ROOT / 'app.py'), '--server.headless=true', '--server.address=' + addr, '--server.port=' + port],
+            'console': [sys.executable, '-m', 'streamlit', 'run', str(ROOT / 'dashboard/data_app.py'), '--server.headless=true', '--server.address=' + addr, '--server.port=' + console_port],
         }
+        memory = require_env('PIPELINE_SPARK_MEMORY')
+        if JAR_PATH.is_file():
+            prefixes = [java, '--add-exports=java.base/sun.nio.ch=ALL-UNNAMED', '-jar', str(JAR_PATH)]
+            commands.update({
+                'raw': [prefixes[0], '-Xmx' + memory, *prefixes[1:], 'raw'],
+                'trends': [prefixes[0], '-Xmx' + memory, *prefixes[1:], 'trends'],
+                'producer': [prefixes[0], '-Xmx256m', *prefixes[1:], 'producer', events, '0', '0', '--follow', '--checkpoint', cursor],
+                'analytics': [prefixes[0], '-Xmx' + memory, *prefixes[1:], 'analytics', *(['--watch'] if watch else [])],
+            })
+            return commands
         classpath = self.runtime / 'classpath.txt'
         if classpath.exists():
             cp = classpath.read_text().strip()
-            memory = require_env('PIPELINE_SPARK_MEMORY')
             prefixes = [java, '--add-exports=java.base/sun.nio.ch=ALL-UNNAMED', '-cp', cp]
             commands.update({
                 'raw': [prefixes[0], '-Xmx' + memory, *prefixes[1:], base + 'kafkaConsumer.RawJobStream'],
@@ -102,6 +141,11 @@ class Manager:
 
     def ensure_build(self):
         """Compile once, then run Java directly instead of keeping four sbt JVMs alive."""
+        if JAR_PATH.is_file():
+            jar_mtime = JAR_PATH.stat().st_mtime
+            sources = [ROOT / 'build.sbt', ROOT / 'project/build.properties', *(ROOT / 'src/main/scala').rglob('*.scala')]
+            if all(not path.exists() or path.stat().st_mtime <= jar_mtime for path in sources):
+                return
         fingerprint = self.build_fingerprint()
         cache = self.runtime / 'build.json'
         try:
@@ -112,7 +156,7 @@ class Manager:
         except (FileNotFoundError, json.JSONDecodeError):
             pass
         launcher = os.getenv('SBT_LAUNCH_JAR', '').strip()
-        java = os.getenv('PIPELINE_JAVA_CMD', '').strip() or (str(Path(os.environ['JAVA_HOME']) / 'bin/java') if os.getenv('JAVA_HOME') else shutil.which('java') or 'java')
+        java = _java_cmd()
         command = [java, '-Dsbt.log.noformat=true', '-Dsbt.supershell=false', '-jar', launcher] if launcher else [shutil.which('sbt') or 'sbt', '-batch']
         if not shutil.which(command[0]) and not Path(command[0]).is_file():
             raise RuntimeError('Install sbt and JDK 17 before starting processing.')
@@ -134,7 +178,14 @@ class Manager:
     def owned_alive(record):
         if not record.get('pid') or not record.get('token'):
             return False
-        result = subprocess.run(['ps', '-p', str(record['pid']), '-o', 'args='], capture_output=True, text=True)
+        pid = int(record['pid'])
+        if os.name == 'nt':
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-Command', f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine'],
+                capture_output=True, text=True,
+            )
+        else:
+            result = subprocess.run(['ps', '-p', str(pid), '-o', 'args='], capture_output=True, text=True)
         return result.returncode == 0 and '_supervise' in result.stdout and record['token'] in result.stdout
 
     def readiness(self):
@@ -145,7 +196,7 @@ class Manager:
             with MongoClient(uri, serverSelectionTimeoutMS=2500, connectTimeoutMS=2500) as client:
                 client.admin.command('ping')
         except PyMongoError as error:
-            raise RuntimeError('MongoDB is unavailable. Start your existing database, or use `python scripts/pipeline.py start --infrastructure`.') from error
+            raise RuntimeError('MongoDB is unavailable. Start your existing database, or use `python pipeline.py start --infrastructure`.') from error
         servers = require_env('KAFKA_BOOTSTRAP_SERVERS').split(',')
         reachable = False
         for server in servers:
@@ -168,7 +219,7 @@ class Manager:
                     (self.runtime / 'analytics.request').write_text(uuid.uuid4().hex)
                     return 'Analytics refresh requested; the running worker will check it on its next poll.'
                 return f'{name} is already managed and running.'
-            if name != 'ui':
+            if name not in {'ui', 'console'}:
                 self.readiness()
                 self.ensure_build()
             self.logs.mkdir(parents=True, exist_ok=True)
@@ -177,7 +228,8 @@ class Manager:
             if not watch:
                 args.append('--once')
             with (self.logs / (name + '.log')).open('a') as output:
-                process = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                popen_kwargs = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+                process = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, **popen_kwargs)
             atomic_json(self.state_path(name), {'name': name, 'token': token, 'pid': process.pid, 'status': 'starting', 'started_at': stamp(), 'watch': watch})
             return f'Start requested for {name}. Check the progress report and log for readiness.'
 
@@ -190,7 +242,10 @@ class Manager:
             record = self.read_state(name)
             if not self.owned_alive(record):
                 return f'{name}: no live process owned by this launcher.'
-            os.killpg(record['pid'], signal.SIGTERM)
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(int(record['pid'])), '/T', '/F'], capture_output=True)
+            else:
+                os.killpg(record['pid'], signal.SIGTERM)
             return f'{name}: stop requested.'
 
     def stop_processing(self):
@@ -271,9 +326,35 @@ def supervise(name, token, once=False):
         atomic_json(manager.state_path(name), record)
 
 
+def health_check(manager):
+    from bson import json_util
+    from pymongo.errors import PyMongoError
+    from frontend.repository import get_repository
+
+    result = {'read_only': True, 'managed_processes': manager.status()}
+    ready = True
+    try:
+        manager.readiness()
+        result['services'] = 'MongoDB ping and Kafka TCP succeeded; inspect stream progress for topic/protocol health.'
+    except RuntimeError as error:
+        ready = False
+        result['services'] = str(error)
+    try:
+        repo = get_repository()
+        repo.ping()
+        result['pipeline'] = repo.pipeline_status()
+        result['market_totals'] = repo.live_market()['totals']
+        result['quality'] = repo.quality()
+    except PyMongoError:
+        ready = False
+        result['database'] = 'MongoDB check failed. Verify the configured URI and database.'
+    print(json_util.dumps(result, indent=2))
+    return 0 if ready else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['start', 'stop', 'status', 'analytics', '_supervise'])
+    parser.add_argument('action', choices=['start', 'stop', 'status', 'health', 'analytics', '_supervise'])
     parser.add_argument('service', nargs='?')
     parser.add_argument('token', nargs='?')
     parser.add_argument('--infrastructure', action='store_true')
@@ -290,13 +371,21 @@ def main():
             print(manager.start_processing())
             if not args.no_ui:
                 print(manager.start_service('ui'))
-                print(f"Open http://{require_env('STREAMLIT_SERVER_ADDRESS')}:{require_env('STREAMLIT_SERVER_PORT')}")
+                print(manager.start_service('console'))
+                addr = require_env('STREAMLIT_SERVER_ADDRESS')
+                port = require_env('STREAMLIT_SERVER_PORT')
+                console_port = os.getenv('STREAMLIT_CONSOLE_PORT', '').strip() or str(int(port) + 1)
+                print(f"Open User Workspace: http://{addr}:{port}")
+                print(f"Open Data Console:   http://{addr}:{console_port}")
         elif args.action == 'stop':
             print(manager.stop_processing())
             if not args.no_ui:
                 print(manager.stop_service('ui'))
+                print(manager.stop_service('console'))
         elif args.action == 'analytics':
             print(manager.start_service('analytics', watch=not args.once))
+        elif args.action == 'health':
+            raise SystemExit(health_check(manager))
         else:
             print(json.dumps(manager.status(), indent=2))
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:

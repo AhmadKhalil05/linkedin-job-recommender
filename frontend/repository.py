@@ -181,7 +181,12 @@ def _repository(uri, database):
     return JobRepository(client[database])
 
 
+def _require_env(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
 def get_repository():
-    uri = os.getenv("MONGODB_URI", "").strip() or "mongodb://localhost:27017"
-    name = os.getenv("MONGODB_DATABASE", "").strip() or "linkedin_job_recommender"
-    return _repository(uri, name)
+    return _repository(_require_env("MONGODB_URI"), _require_env("MONGODB_DATABASE"))

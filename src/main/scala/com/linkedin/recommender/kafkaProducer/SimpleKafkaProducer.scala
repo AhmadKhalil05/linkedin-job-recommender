@@ -1,5 +1,6 @@
 package com.linkedin.recommender.kafkaProducer
 
+import com.linkedin.recommender.common.Settings
 import org.apache.kafka.clients.producer.{KafkaProducer, ProducerConfig, ProducerRecord}
 import org.apache.kafka.common.serialization.StringSerializer
 import org.json.JSONObject
@@ -24,13 +25,10 @@ object SimpleKafkaProducer {
   private val BatchLines = 100
   private val MaxReadBytes = 16 * 1024 * 1024
 
-  private def setting(names: String*)(default: String): String =
-    names.flatMap(sys.env.get).find(_.nonEmpty).getOrElse(default)
-
   // Only non-default settings are listed; retries, delivery timeout and batch size use Kafka defaults.
   private def properties(): Properties = {
     val props = new Properties()
-    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, setting("KAFKA_BOOTSTRAP_SERVERS")("localhost:9092"))
+    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, Settings.requireEnv("KAFKA_BOOTSTRAP_SERVERS"))
     props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
     props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, classOf[StringSerializer].getName)
     props.put(ProducerConfig.ACKS_CONFIG, "all")
@@ -77,15 +75,15 @@ object SimpleKafkaProducer {
 
   def main(args: Array[String]): Unit = {
     val positional = args.takeWhile(!_.startsWith("--"))
-    val source = Paths.get(positional.lift(0).getOrElse("scraper/data/events.jsonl")).toAbsolutePath.normalize()
+    val source = Paths.get(positional.lift(0).getOrElse(Settings.requireEnv("JOBSTREAM_EVENTS_PATH"))).toAbsolutePath.normalize()
     val limit = positional.lift(1).map(_.toLong).getOrElse(0L)
     val delayMs = positional.lift(2).map(_.toLong).getOrElse(50L)
     val follow = args.contains("--follow")
     val cursor = args.indexOf("--checkpoint") match {
-      case -1 => if (follow) Some(Paths.get("checkpoints/producer-cursor.json")) else None
+      case -1 => if (follow) Some(Paths.get(Settings.requireEnv("STREAM_CHECKPOINT_ROOT"), "producer-cursor.json")) else None
       case i => Some(Paths.get(args(i + 1)))
     }
-    val topic = setting("KAFKA_RAW_TOPIC", "KAFKA_TOPIC")("raw-jobs")
+    val topic = Settings.requireEnv("KAFKA_RAW_TOPIC")
     val producer = new KafkaProducer[String, String](properties())
     var offset = cursor.map(loadOffset).getOrElse(0L)
     var sent = 0L

@@ -18,6 +18,13 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def require_env(name):
+    value = os.environ.get(name, '').strip()
+    if not value:
+        raise RuntimeError(f'Missing required environment variable: {name}')
+    return value
+
+
 def stamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -31,7 +38,7 @@ def atomic_json(path, value):
 
 class Manager:
     def __init__(self):
-        self.runtime = Path(os.getenv('PIPELINE_RUNTIME_DIR', str(ROOT / 'runtime'))).expanduser().resolve()
+        self.runtime = Path(require_env('PIPELINE_RUNTIME_DIR')).expanduser().resolve()
         self.logs = self.runtime / 'logs'
 
     def state_path(self, name):
@@ -61,21 +68,21 @@ class Manager:
         java = os.getenv('PIPELINE_JAVA_CMD', '').strip() or (str(Path(os.environ['JAVA_HOME']) / 'bin/java') if os.getenv('JAVA_HOME') else shutil.which('java') or 'java')
         sbt = [java, '-Dsbt.log.noformat=true', '-Dsbt.supershell=false', '-jar', launcher] if launcher else [shutil.which('sbt') or 'sbt', '-batch']
         base = 'com.linkedin.recommender.'
-        events = os.getenv('JOBSTREAM_EVENTS_PATH') or str(Path(os.getenv('JOBSTREAM_DATA_DIR', str(ROOT / 'scraper/data'))) / 'events.jsonl')
+        events = require_env('JOBSTREAM_EVENTS_PATH')
         # runMain uses sbt's argument parser; quote paths containing spaces.
         quote = lambda value: '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
-        cursor = str(Path(os.getenv('STREAM_CHECKPOINT_ROOT', str(ROOT / 'checkpoints'))) / 'producer-cursor.json')
+        cursor = str(Path(require_env('STREAM_CHECKPOINT_ROOT')) / 'producer-cursor.json')
         commands = {
             'raw': [*sbt, 'runMain ' + base + 'kafkaConsumer.RawJobStream'],
             'trends': [*sbt, 'runMain ' + base + 'analytics.TrendStream'],
             'producer': [*sbt, f'runMain {base}kafkaProducer.SimpleKafkaProducer {quote(events)} 0 0 --follow --checkpoint {quote(cursor)}'],
             'analytics': [*sbt, 'runMain ' + base + 'analytics.JobAnalytics' + (' --watch' if watch else '')],
-            'ui': [sys.executable, '-m', 'streamlit', 'run', str(ROOT / 'app.py'), '--server.address=127.0.0.1'],
+            'ui': [sys.executable, '-m', 'streamlit', 'run', str(ROOT / 'app.py'), '--server.address=' + require_env('STREAMLIT_SERVER_ADDRESS'), '--server.port=' + require_env('STREAMLIT_SERVER_PORT')],
         }
         classpath = self.runtime / 'classpath.txt'
         if classpath.exists():
             cp = classpath.read_text().strip()
-            memory = os.getenv('PIPELINE_SPARK_MEMORY', '768m')
+            memory = require_env('PIPELINE_SPARK_MEMORY')
             prefixes = [java, '--add-exports=java.base/sun.nio.ch=ALL-UNNAMED', '-cp', cp]
             commands.update({
                 'raw': [prefixes[0], '-Xmx' + memory, *prefixes[1:], base + 'kafkaConsumer.RawJobStream'],
@@ -133,13 +140,13 @@ class Manager:
     def readiness(self):
         from pymongo import MongoClient
         from pymongo.errors import PyMongoError
-        uri = os.getenv('MONGODB_URI', 'mongodb://localhost:27017')
+        uri = require_env('MONGODB_URI')
         try:
             with MongoClient(uri, serverSelectionTimeoutMS=2500, connectTimeoutMS=2500) as client:
                 client.admin.command('ping')
         except PyMongoError as error:
             raise RuntimeError('MongoDB is unavailable. Start your existing database, or use `python scripts/pipeline.py start --infrastructure`.') from error
-        servers = os.getenv('KAFKA_BOOTSTRAP_SERVERS', 'localhost:9092').split(',')
+        servers = require_env('KAFKA_BOOTSTRAP_SERVERS').split(',')
         reachable = False
         for server in servers:
             host, separator, port = server.strip().rpartition(':')
@@ -212,11 +219,12 @@ class Manager:
         subprocess.run(['docker', 'compose', 'up', '-d', 'kafka', 'kafka-init'], cwd=ROOT, check=True)
         from pymongo import MongoClient
         from pymongo.errors import PyMongoError
+        uri = require_env('MONGODB_URI')
         try:
-            with MongoClient(os.getenv('MONGODB_URI', 'mongodb://localhost:27017'), serverSelectionTimeoutMS=1500) as client:
+            with MongoClient(uri, serverSelectionTimeoutMS=1500) as client:
                 client.admin.command('ping')
         except PyMongoError:
-            if os.getenv('MONGODB_URI', 'mongodb://localhost:27017') not in {'mongodb://localhost:27017', 'mongodb://127.0.0.1:27017'}:
+            if uri not in {'mongodb://localhost:27017', 'mongodb://127.0.0.1:27017'}:
                 raise RuntimeError('The configured external MongoDB is unavailable; the launcher will not replace it with a local database.')
             subprocess.run(['docker', 'compose', '--profile', 'local-db', 'up', '-d', 'mongo'], cwd=ROOT, check=True)
         deadline = time.monotonic() + 90
@@ -247,7 +255,7 @@ def supervise(name, token, once=False):
     signal.signal(signal.SIGTERM, stopped)
     signal.signal(signal.SIGINT, stopped)
     environment = dict(os.environ)
-    environment['ANALYTICS_TRIGGER_FILE'] = str(manager.runtime / 'analytics.request')
+    environment['ANALYTICS_TRIGGER_FILE'] = require_env('ANALYTICS_TRIGGER_FILE')
     child = None
     try:
         command = manager.commands(watch=not once)[name]
@@ -282,7 +290,7 @@ def main():
             print(manager.start_processing())
             if not args.no_ui:
                 print(manager.start_service('ui'))
-                print('Open http://localhost:8501')
+                print(f"Open http://{require_env('STREAMLIT_SERVER_ADDRESS')}:{require_env('STREAMLIT_SERVER_PORT')}")
         elif args.action == 'stop':
             print(manager.stop_processing())
             if not args.no_ui:

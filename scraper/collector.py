@@ -17,7 +17,19 @@ from storage import Store, utc_now
 
 ROOT = Path(__file__).resolve().parent
 DEFAULTS = {
-    "mode": "live", "keywords": ["Data Engineer", "Software Engineer", "Machine Learning Engineer"],
+    "mode": "live",
+    "keywords": [
+        "Data Engineer",
+        "Software Engineer",
+        "Machine Learning Engineer",
+        "Data Scientist",
+        "Data Analyst",
+        "Backend Engineer",
+        "Frontend Engineer",
+        "Full Stack Engineer",
+        "DevOps Engineer",
+        "Cloud Engineer",
+    ],
     "locations": ["United States"], "batch_size": 10, "interval_seconds": 60,
     "hours_old": 168, "fetch_description": False, "pages_per_query": 20,
     "replay_path": str(ROOT / "data" / "jobs.jsonl"), "replay_rate": 250,
@@ -26,7 +38,10 @@ DEFAULTS = {
 
 
 def get_data_dir():
-    return Path(os.getenv("JOBSTREAM_DATA_DIR", str(ROOT / "data"))).expanduser().resolve()
+    value = os.environ.get("JOBSTREAM_DATA_DIR", "").strip()
+    if not value:
+        raise RuntimeError("Missing required environment variable: JOBSTREAM_DATA_DIR")
+    return Path(value).expanduser().resolve()
 
 
 @contextmanager

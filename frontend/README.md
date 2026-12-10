@@ -1,7 +1,7 @@
 # Integrated Streamlit workspace
 
 Run `python -m streamlit run app.py` from the repository root, or use
-`python scripts/pipeline.py start` to start processing and the UI together.
+`python pipeline.py start` to start processing and the UI together.
 
 This interface reads the real MongoDB database through `repository.py`. It does
 not substitute fictional jobs when the database is empty or unavailable.

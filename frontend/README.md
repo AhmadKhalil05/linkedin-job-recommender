@@ -1,35 +1,25 @@
-# LinkedIn Job Recommender frontend prototype
+# Integrated Streamlit workspace
 
-This standalone Streamlit prototype uses fictional local jobs and
-`st.session_state`. It does not connect to MongoDB, Kafka, Spark, SQLite, JobSpy,
-or any external service.
+Run `python -m streamlit run app.py` from the repository root, or use
+`python scripts/pipeline.py start` to start processing and the UI together.
 
-## Run locally
+This interface reads the real MongoDB database through `repository.py`. It does
+not substitute fictional jobs when the database is empty or unavailable.
 
-From the repository root:
+The three onboarding steps cover career background, skills and work preferences.
+Results show the source record, missing values, score factors and posting links.
+The user-facing app owns recommendations, job browsing and market views. The
+operator-facing Collector, Pipeline Monitor and Data Quality pages are exposed
+by `dashboard/data_app.py`. See the root README and `docs/INTEGRATION.md` for
+setup and semantics.
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r frontend/requirements.txt
-python -m streamlit run frontend/app.py
-```
+`job_data.py` contains normalization and rule-based scoring without Streamlit or
+MongoDB dependencies. `resources/skill_catalog.json` is shared with Spark SQL.
+The database query applies relevance/location/source conditions before a bounded
+candidate scan; the UI reports the cap and candidate coverage. Explorer filters
+and pagination operate in MongoDB across the full collection.
 
-The project already uses Streamlit `1.67.0`; this frontend pins the same version.
-
-## Flow
-
-Welcome → three questionnaire steps → profile review → recommended jobs.
-Answers and filters remain in Streamlit session state for the active browser
-session. Back navigation and editing preserve the saved profile.
-
-## Mock data contract and backend adapter
-
-`frontend/models.py` defines `Profile` and normalized `Job` records. The local
-records are in `frontend/mock_data.py`. The UI calls
-`get_recommendations(profile, filters)` in that module; replace that function
-with a backend adapter when recommendation services are ready, keeping the
-returned `Job` fields stable. The demo uses deterministic role and skill
-overlap ranking and does not calculate match percentages.
-
-All company names and `example.com` job links are fictional demo content.
+Environment variables are read from the process environment. `.env.example` is
+documentation, not an automatically loaded file. Profile answers live in the
+current Streamlit session; accounts, saved profiles and authentication are not
+implemented. Keep process controls on the local development interface.

@@ -16,10 +16,10 @@ object MongoInit {
       println(s"MongoDB ping succeeded for database '${MongoStorage.databaseName}'.")
 
       Await.result(MongoStorage.ensureCollectionsAndIndexes(), OperationTimeout)
-      println("Collections ready: jobs, market_trends")
+      println("Collections ready: jobs, market_trends, stream_events, analytics_snapshots, pipeline_status, rejected_events")
       println(
         "Indexes ensured: jobs_text_search, jobs_date_posted_desc, " +
-          "jobs_location_date_posted; market_trends uses MongoDB's default _id_ index."
+          "jobs_location_date_posted, jobs_source_observed, trends_source_time_location, trends_time, event_publication_state, rejected_recent."
       )
     } catch {
       case NonFatal(error) =>

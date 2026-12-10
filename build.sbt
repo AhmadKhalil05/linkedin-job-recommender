@@ -35,6 +35,10 @@ libraryDependencies ++= Seq(
 
   // MongoDB Scala Driver
   "org.mongodb.scala" %% "mongo-scala-driver" % mongoVersion,
+  // The Spark connector uses the synchronous driver. Keep all MongoDB driver
+  // modules aligned; its older transitive sync driver is incompatible with 5.5 core.
+  "org.mongodb" % "mongodb-driver-sync" % mongoVersion,
+  "org.mongodb.spark" %% "mongo-spark-connector" % "10.7.0",
 
   // org.json
   "org.json" % "json" % orgJsonVersion,
@@ -44,4 +48,7 @@ libraryDependencies ++= Seq(
   "org.scala-lang" % "scala-library" % scalaVersion.value
 )
 
-Compile / mainClass := Some("com.linkedin.recommender.LinkedInRecommenderApp")
+Compile / fork := true
+Compile / javaOptions ++= Seq("--add-exports=java.base/sun.nio.ch=ALL-UNNAMED")
+Test / fork := true
+Test / javaOptions ++= (Compile / javaOptions).value

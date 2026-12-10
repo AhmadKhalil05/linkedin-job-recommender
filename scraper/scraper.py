@@ -42,4 +42,4 @@ def fetch_jobs(request):
 
 
 if __name__ == "__main__":
-    print("Open the dashboard with: python -m streamlit run scraper/app.py")
+    print("Open the Data Console with: python -m streamlit run dashboard/data_app.py")

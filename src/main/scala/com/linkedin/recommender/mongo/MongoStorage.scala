@@ -3,6 +3,7 @@ package com.linkedin.recommender.mongo
 import org.mongodb.scala.{MongoClient, MongoCollection, MongoDatabase}
 import org.mongodb.scala.bson.collection.immutable.Document
 import org.mongodb.scala.model.{IndexOptions, Indexes}
+import com.mongodb.MongoCommandException
 
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -19,7 +20,7 @@ object MongoStorage {
   val uri: String = environmentValue("MONGODB_URI", DefaultUri)
   val databaseName: String = environmentValue("MONGODB_DATABASE", DefaultDatabase)
 
-  /** A single client is shared by both collections for the lifetime of the process. */
+  /** A single driver client is shared by initialization and batch analytics. */
   lazy val client: MongoClient = MongoClient(uri)
   lazy val database: MongoDatabase = client.getDatabase(databaseName)
   lazy val jobs: MongoCollection[Document] = database.getCollection[Document]("jobs")
@@ -29,22 +30,17 @@ object MongoStorage {
   def ping(): Future[Document] =
     database.runCommand(Document("ping" -> 1)).head()
 
-  /**
-   * Creates the two collections when absent, then ensures the jobs indexes exist.
-   * Repeated calls are safe: collection creation is skipped when already present,
-   * and createIndex is idempotent for an existing index with the same definition.
-   *
-   * market_trends currently has no project-defined fields, so only MongoDB's
-   * automatic _id index is used there until Spark's output schema is agreed.
-   */
+  /** Concurrent startup tolerates another application creating the same collection. */
   def ensureCollectionsAndIndexes(): Future[Unit] = {
     database.listCollectionNames().toFuture().flatMap { names =>
       val existing = names.toSet
-      val required = Seq("jobs", "market_trends")
+      val required = Seq("jobs", "market_trends", "stream_events", "analytics_snapshots", "pipeline_status", "rejected_events")
       val missing = required.filterNot(existing.contains)
 
       Future.sequence(
-        missing.map(name => database.createCollection(name).toFuture().map(_ => ()))
+        missing.map(name => database.createCollection(name).toFuture().map(_ => ()).recover {
+          case error: MongoCommandException if error.getErrorCode == 48 => ()
+        })
       ).flatMap(_ => ensureJobsIndexes())
     }
   }
@@ -69,7 +65,12 @@ object MongoStorage {
           Indexes.descending("date_posted")
         ),
         IndexOptions().name("jobs_location_date_posted")
-      )
+      ),
+      jobs.createIndex(Indexes.compoundIndex(Indexes.ascending("_ingestion_mode"), Indexes.descending("timestamp")), IndexOptions().name("jobs_source_observed")),
+      marketTrends.createIndex(Indexes.compoundIndex(Indexes.ascending("_ingestion_mode"), Indexes.descending("window_start"), Indexes.ascending("location")), IndexOptions().name("trends_source_time_location")),
+      marketTrends.createIndex(Indexes.descending("window_start"), IndexOptions().name("trends_time")),
+      database.getCollection[Document]("stream_events").createIndex(Indexes.ascending("published"), IndexOptions().name("event_publication_state")),
+      database.getCollection[Document]("rejected_events").createIndex(Indexes.descending("rejected_at"), IndexOptions().name("rejected_recent"))
     )
 
     Future.sequence(indexes.map(_.toFuture())).map(_ => ())

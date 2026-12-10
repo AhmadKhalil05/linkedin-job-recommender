@@ -1,0 +1,84 @@
+{
+  "date": "2026-12-09",
+  "reviewed_base": "ab0f586dbe70aec816532b48ae6838626479a7b3",
+  "data": "synthetic isolated MongoDB and Kafka data; not the user database",
+  "functional_integration": {
+    "status": "passed",
+    "checks": [
+      "MongoDB 7 test server is reachable",
+      "Kafka 3.7.2 KRaft test broker is reachable",
+      "Both Spark queries report to MongoDB",
+      "Initial valid events reach jobs and acknowledged event receipts",
+      "Invalid record is quarantined with a stable source identity",
+      "Stream 2 writes four distinct location/window groups for three jobs",
+      "New observations and updated events are accepted separately",
+      "Older observations do not overwrite the newest description",
+      "A second invalid message is retained for inspection",
+      "Repeated observations do not inflate per-window distinct-job counts",
+      "Replay windows are grouped separately from imported observations",
+      "JSONL follower waits for a full UTF-8 line and preserves Arabic text",
+      "Producer stops without deleting its cursor",
+      "Producer restart resumes and publishes a new appended record",
+      "Stream 1 consumes the explicitly redelivered event",
+      "Duplicate event delivery does not create another clean-topic message",
+      "Both streams stop with persistent checkpoints",
+      "Stream restart resumes source offsets and accepts the next new event",
+      "Restart restores window distinct-ID state before adding the next job",
+      "Spark SQL snapshot is written from a real MongoDB connector read",
+      "All five source-scope snapshots are available",
+      "SQL salary groups keep annual and hourly amounts separate; Spark aliases count once per job",
+      "Synthetic Bloom benchmark persists measured error, timing and serialization sizes",
+      "All Python unit, real-Mongo and Streamlit AppTest cases pass",
+      "Existing test database restarts",
+      "Existing test broker and topics restart",
+      "One launcher starts both queries with fresh reports",
+      "Watch analytics produces its initial source snapshots",
+      "Manual refresh reaches the existing analytics worker",
+      "Managed Streamlit HTTP health responds"
+    ]
+  },
+  "python_tests": {
+    "passed": 34,
+    "command": "python -m pytest -q tests",
+    "real_mongo_tests_enabled": true
+  },
+  "counts": {
+    "jobs": 610,
+    "published_receipts": 10,
+    "rejected": 2,
+    "snapshots": 6,
+    "trend_documents": 10,
+    "clean_messages": 10
+  },
+  "benchmark": {
+    "_id": "bloom-benchmark",
+    "schema_version": 1,
+    "metric": "synthetic_membership_benchmark",
+    "expected_insertions": 10000,
+    "inserted_unique_keys": 10000,
+    "negative_probes": 20000,
+    "target_false_positive_rate": 0.01,
+    "false_positives": 200,
+    "observed_false_positive_rate": 0.01,
+    "false_negatives": 0,
+    "bloom_bits": 95851,
+    "hash_functions": 7,
+    "bloom_serialized_bytes": 12431,
+    "exact_set_serialized_bytes": 158943,
+    "combined_serialized_bytes": 171374,
+    "exact_membership_ms": 1.1229787999999998,
+    "bloom_membership_ms": 3.9676674,
+    "bloom_with_exact_verification_ms": 2.236698,
+    "java_version": "17.0.9",
+    "notes": "Generated keys; five warmups and five timed scans. Sizes are Java serialization sizes, not heap measurements. HashSet is an in-memory baseline, not a MongoDB latency simulation. Bloom alone is probabilistic; exact verification preserves correctness. Timings are machine-specific."
+  },
+  "browser_visual_check": {
+    "status": "unavailable",
+    "reason": "No usable browser binary; browser download unavailable. Streamlit AppTest and managed HTTP health checks passed."
+  },
+  "docker": {
+    "yaml": "parsed and dependency/profile assertions passed",
+    "containers": "not run here; Docker CLI unavailable",
+    "native_integration": "MongoDB 7.0.16 and Kafka 3.7.2 were run"
+  }
+}

@@ -3,6 +3,7 @@ package com.linkedin.recommender.analytics
 import com.linkedin.recommender.kafkaConsumer.RawJobStream
 import com.linkedin.recommender.models.JobSchema
 import com.linkedin.recommender.mongo.MongoStorage
+import com.linkedin.recommender.monitoring.StreamProgress
 import com.mongodb.client.model.{BulkWriteOptions, Filters, ReplaceOneModel, ReplaceOptions, WriteModel}
 import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 import org.apache.spark.sql.functions._
@@ -42,7 +43,7 @@ object TrendStream {
       .select(col("window"), col("location"), col("_ingestion_mode"),
         size(col("job_ids")).cast("long").as("job_count"))
 
-  private def writePartition(
+  private[analytics] def writePartition(
       settings: RawJobStream.Settings,
       windows: WindowSettings,
       rows: Iterator[Row]
@@ -111,6 +112,7 @@ object TrendStream {
       RawJobStream.env("TREND_WATERMARK", "10 minutes")
     )
     val spark = RawJobStream.createSpark("LinkedIn Trend Stream")
+    val monitor = new StreamProgress(spark, settings)
     var query: StreamingQuery = null
     try {
       Await.result(MongoStorage.ping(), 30.seconds)
@@ -120,7 +122,7 @@ object TrendStream {
       query.awaitTermination()
     } finally {
       try { if (query != null && query.isActive) query.stop() }
-      finally { spark.stop(); MongoStorage.close() }
+      finally { spark.stop(); monitor.close(); MongoStorage.close() }
     }
   }
 }

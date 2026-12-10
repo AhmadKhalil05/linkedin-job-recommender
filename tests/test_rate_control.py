@@ -44,18 +44,21 @@ class RateTests(unittest.TestCase):
         date=format_datetime(datetime.fromtimestamp(3600,timezone.utc),usegmt=True)
         self.assertEqual(retry_after_seconds(date,now=1000),2600)
 
-    def test_persistent_policy_increases_and_recovers_slowly(self):
+    def test_selected_interval_is_kept_and_server_cooldown_survives_restart(self):
         with TemporaryDirectory() as directory:
             store=Store(directory)
             policy=AdaptiveRate(store,600)
             self.assertEqual(policy.interval,600)
             self.assertGreaterEqual(policy.rate_limited(7200),7200)
-            self.assertEqual(policy.interval,1200)
+            self.assertEqual(policy.interval,600)
+            cooldown=store.get_meta('source_cooldown_until')
+            self.assertGreaterEqual(cooldown,time.time()+7199)
             for _ in range(4):
-                self.assertEqual(policy.succeeded(),1200)
-            self.assertEqual(AdaptiveRate(store,600).interval,1200)
-            self.assertEqual(policy.succeeded(),1080)
-            self.assertEqual(AdaptiveRate(store,600).interval,1080)
+                self.assertEqual(policy.succeeded(),600)
+            restarted=AdaptiveRate(store,60)
+            self.assertEqual(restarted.interval,60)
+            self.assertEqual(restarted.limits,1)
+            self.assertEqual(store.get_meta('source_cooldown_until'),cooldown)
 
     def test_throttling_is_not_treated_as_end_of_results(self):
         self.assertEqual(next_offset(200,{'records':[],'rate_limited':True},10,40),200)

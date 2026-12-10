@@ -1,28 +1,24 @@
 """User-facing onboarding and job recommendation platform UI."""
 
-import importlib
+import math
+from pathlib import Path
+import sys
+
+# Supports both `streamlit run app.py` and the previous frontend entry point.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import streamlit as st
-
-import components as _components
-import mongo_backend as _mongo_backend
-
-importlib.reload(_components)
-importlib.reload(_mongo_backend)
-from components import (
-    apply_styles,
-    compute_match_score,
-    loading_state,
-    render_app_header,
-    render_error_state,
-    render_job_card,
-    render_kpi_row,
-    render_profile_summary,
-    render_progress,
+from pymongo.errors import PyMongoError
+from frontend.components import (
+    apply_styles, loading_state, render_app_header, render_error_state,
+    render_job_card, render_kpi_row, render_profile_summary, render_progress,
     render_skill_pills,
 )
-from mongo_backend import fetch_jobs_from_mongo, filter_mongo_jobs
-from models import Profile, RecommendationFilters
+from frontend.job_data import canonical_skill
+from frontend.repository import MODES, get_repository
+from frontend.models import Profile, RecommendationFilters
 
 
 FIELD_OPTIONS = [
@@ -99,7 +95,7 @@ def dedupe_skills(skills: list[str]) -> list[str]:
     unique: list[str] = []
     seen: set[str] = set()
     for skill in skills:
-        clean = str(skill).strip()
+        clean = canonical_skill(str(skill).strip())
         identity = clean.casefold()
         if clean and identity not in seen:
             seen.add(identity)
@@ -164,7 +160,7 @@ def render_welcome() -> None:
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<p class="hero-copy">Answer three short questions about your background, technical stack, and work preferences to unlock relevant opportunities ranked specifically for you.</p>',
+                '<p class="hero-copy">Complete three short steps about your background, technical stack, and work preferences to unlock relevant opportunities ranked specifically for you.</p>',
                 unsafe_allow_html=True,
             )
             st.button(
@@ -395,6 +391,8 @@ def render_review() -> None:
         st.rerun()
     if match_col.button("Find matching jobs", type="primary", use_container_width=True):
         st.session_state["screen"] = "results"
+        st.session_state["filter_location"] = st.session_state["profile"].get("country", "Any location")
+        st.session_state["filter_arrangement"] = st.session_state["profile"].get("work_preference", "Any")
         st.rerun()
 
 
@@ -408,121 +406,151 @@ def clear_result_filters() -> None:
     st.session_state["filter_sort"] = "Best match"
 
 
-def render_results() -> None:
+def render_results(mode=None):
     profile = st.session_state["profile"]
-    summary_location = profile.get("country", "Any location") or "Any location"
-    if profile.get("city"):
-        summary_location = f"{profile['city']}, {summary_location}"
-
-    results_title, edit_action = st.columns([4, 1.1])
-    with results_title:
-        st.subheader("Recommended jobs")
-        st.caption(
-            f"Tailored for {profile.get('target_role') or 'your target role'}  ·  "
-            f"{summary_location}  ·  "
-            f"{'Any arrangement' if profile.get('work_preference') == 'Any' else profile.get('work_preference')}"
-        )
-    with edit_action:
-        if st.button("Edit profile", key="edit_preferences", use_container_width=True):
-            st.session_state["screen"] = "questionnaire"
-            st.session_state["step"] = 1
-            st.rerun()
-
-    try:
-        with loading_state("Loading tailored jobs from MongoDB..."):
-            all_jobs = fetch_jobs_from_mongo()
-    except Exception as exc:
-        retry = render_error_state(
-            f"Could not connect to MongoDB ({exc}). Make sure MongoDB is running on localhost:27017.",
-            retry_key="retry_mongo_recommendations",
-        )
-        if retry:
-            st.rerun()
-        return
-
-    job_locations = sorted({job["location"] for job in all_jobs if job.get("location")})
+    heading, action = st.columns([4, 1])
+    heading.subheader("Recommended jobs")
+    heading.caption(f"{profile.get('target_role')} · {profile.get('country')} · {profile.get('work_preference')}")
+    if action.button("Edit profile", use_container_width=True):
+        st.session_state.update(screen="questionnaire", step=1)
+        st.rerun()
+    st.caption("Rule-based compatibility: role 35, skills 40, work arrangement 10, experience 10, location 5. Use the filters below for strict preferences.")
     with st.sidebar:
-        st.subheader("Filter jobs")
-        st.caption("Refine your matches without changing your profile.")
         st.divider()
-        st.text_input("Job role, company, or skill", key="filter_query", placeholder="Search title, company, or skill")
-        location_options = ["Any location", *sorted(set(COUNTRY_OPTIONS[1:] + job_locations))]
-        if st.session_state["filter_location"] not in location_options:
-            st.session_state["filter_location"] = "Any location"
-        st.selectbox("Location", location_options, key="filter_location")
+        st.subheader("Recommendation filters")
+        st.text_input("Role, company or skill", key="filter_query")
+        st.selectbox("Preferred location", COUNTRY_OPTIONS, key="filter_location")
         st.selectbox("Work arrangement", FILTER_ARRANGEMENTS, key="filter_arrangement")
         st.selectbox("Experience level", FILTER_EXPERIENCE, key="filter_experience")
         st.selectbox("Job type", FILTER_JOB_TYPES, key="filter_job_type")
-        st.slider("Minimum match score (%)", 0, 100, step=5, key="filter_min_score")
+        st.slider("Minimum compatibility score", 0, 100, step=5, key="filter_min_score")
         st.selectbox("Sort by", ["Best match", "Most recent"], key="filter_sort")
-        st.button("Clear filters", on_click=clear_result_filters, use_container_width=True)
-
-    filters: RecommendationFilters = {
-        "query": st.session_state["filter_query"],
-        "work_arrangement": st.session_state["filter_arrangement"],
-        "experience_level": st.session_state["filter_experience"],
-        "job_type": st.session_state["filter_job_type"],
+        st.button("Clear recommendation filters", on_click=clear_result_filters, use_container_width=True)
+    filters = {
+        "query": st.session_state["filter_query"], "work_arrangement": st.session_state["filter_arrangement"],
+        "experience_level": st.session_state["filter_experience"], "job_type": st.session_state["filter_job_type"],
         "sort_by": st.session_state["filter_sort"],
     }
-
-    if not all_jobs:
-        st.info("No jobs are stored in MongoDB yet. Once jobs are ingested into `linkedin_job_recommender.jobs`, they will appear here.")
+    try:
+        with loading_state("Ranking matching jobs from MongoDB..."):
+            scored, coverage = get_repository().recommendations(profile, filters, mode=mode, location_filter=st.session_state["filter_location"])
+    except PyMongoError:
+        render_error_state("MongoDB is unavailable. Start the database or check MONGODB_URI and MONGODB_DATABASE. No demo records are substituted.")
         return
-
-    filtered_jobs = filter_mongo_jobs(all_jobs, filters, location_filter=st.session_state["filter_location"])
-    min_score = int(st.session_state["filter_min_score"])
-    scored = [(job, compute_match_score(profile, job)) for job in filtered_jobs]
-    scored = [(job, score) for job, score in scored if score >= min_score]
-    if st.session_state["filter_sort"] == "Most recent":
-        scored.sort(key=lambda item: (item[0].get("date_posted", ""), item[1]), reverse=True)
-    else:
-        scored.sort(key=lambda item: (item[1], item[0].get("date_posted", "")), reverse=True)
-
-    strong_matches = sum(1 for _, score in scored if score >= 75)
-    remote_roles = sum(1 for job, _ in scored if job.get("work_arrangement") == "Remote")
-    render_kpi_row(
-        [
-            ("Available Matches", str(len(scored))),
-            ("Strong Matches (75%+)", str(strong_matches)),
-            ("Remote Opportunities", str(remote_roles)),
-        ]
-    )
-
+    scored = [(job, score) for job, score in scored if score >= st.session_state["filter_min_score"]]
+    render_kpi_row([("Matching candidates", f"{len(scored):,}"), ("Compatibility 75+", f"{sum(score >= 75 for _, score in scored):,}"), ("Remote roles", f"{sum(job['work_arrangement'] == 'Remote' for job, _ in scored):,}")])
+    st.caption(f"Ranked {coverage['loaded']:,} of {coverage['eligible']:,} database candidates after the query/location/source filters. The ranking scan is capped at {coverage['cap']:,}; Job Explorer can browse the entire collection.")
+    if coverage["eligible"] > coverage["cap"]:
+        st.info("Narrow the role, skill or location filter to compare a smaller candidate set. The score is not a global ranking of unseen candidates.")
     if not scored:
-        st.info("No jobs match your current sidebar filters. Try clearing filters or lowering the minimum match score.")
+        st.info("No relevant jobs match these preferences. Broaden the filters or add skills. Job Explorer remains available for all stored roles.")
         return
-
-    for job, score in scored:
+    per_page = 10
+    pages = max(1, math.ceil(len(scored) / per_page))
+    page = st.number_input("Recommendation page", min_value=1, max_value=pages, value=1, step=1)
+    for job, score in scored[(int(page) - 1) * per_page:int(page) * per_page]:
         render_job_card(job, profile, match_score=score)
 
 
-def main() -> None:
+def main():
     st.set_page_config(
-        page_title="LinkedIn Job Recommender",
+        page_title="Career Explorer",
         page_icon=None,
         layout="wide",
-        initial_sidebar_state="auto",
+        initial_sidebar_state="expanded",
     )
+
     apply_styles()
     initialize_state()
 
-    screen = st.session_state["screen"]
-    badge_map = {
-        "welcome": "Career Discovery",
-        "questionnaire": f"Step {st.session_state['step']} of 3",
-        "review": "Profile Review",
-        "results": "Your Matches",
-    }
-    render_app_header(badge_text=badge_map.get(screen, "Career Discovery"))
+    pages = [
+        "For you",
+        "Browse jobs",
+        "Market insights",
+        "Market trends",
+    ]
 
-    if screen == "welcome":
-        render_welcome()
-    elif screen == "questionnaire":
-        render_questionnaire()
-    elif screen == "review":
-        render_review()
+    if st.session_state.get("user_page") not in pages:
+        st.session_state["user_page"] = pages[0]
+
+    with st.sidebar:
+        st.markdown("### Career Explorer")
+        st.caption("Find your next role. Understand the market.")
+
+        page = st.radio(
+            "Navigation",
+            pages,
+            key="user_page",
+            label_visibility="collapsed",
+        )
+
+        st.divider()
+
+        profile = st.session_state["profile"]
+
+        st.markdown("**Your profile**")
+
+        if profile.get("target_role"):
+            st.write(profile["target_role"])
+
+            st.caption(
+                profile.get("experience_level")
+                or "Experience not selected"
+            )
+
+            st.caption(
+                f"{len(profile.get('skills', []))} skills selected"
+            )
+        else:
+            st.caption(
+                "Answer a few questions to personalize your results."
+            )
+
+        if st.button("Refresh listings", use_container_width=True):
+            st.cache_data.clear()
+            st.rerun()
+
+    render_app_header(page)
+
+    if page == "For you":
+        if st.session_state["screen"] == "results":
+            render_results(mode=None)
+
+        else:
+            with st.container(key="profile_flow"):
+                screen = st.session_state["screen"]
+
+                if screen == "welcome":
+                    render_welcome()
+
+                elif screen == "questionnaire":
+                    render_questionnaire()
+
+                else:
+                    render_review()
+
     else:
-        render_results()
+        from frontend.views import (
+            render_explorer,
+            render_market,
+            render_trends,
+        )
+
+        try:
+            if page == "Browse jobs":
+                render_explorer(mode=None)
+
+            elif page == "Market insights":
+                render_market(mode=None)
+
+            elif page == "Market trends":
+                render_trends(mode=None)
+
+        except PyMongoError:
+            st.error(
+                "Job data is temporarily unavailable. "
+                "Check the database connection and refresh."
+            )
 
 
 if __name__ == "__main__":

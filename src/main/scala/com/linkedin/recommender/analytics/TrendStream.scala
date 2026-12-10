@@ -3,7 +3,6 @@ package com.linkedin.recommender.analytics
 import com.linkedin.recommender.analytics.trends.{TrendStore, TrendWindows}
 import com.linkedin.recommender.common.{Settings, Spark}
 import com.linkedin.recommender.mongo.MongoStorage
-import com.linkedin.recommender.monitoring.StreamProgress
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.streaming.Trigger
 
@@ -15,7 +14,6 @@ object TrendStream {
   def main(args: Array[String]): Unit = {
     val settings = Settings()
     val spark = Spark.session("LinkedIn Trend Stream")
-    val monitor = new StreamProgress(spark, settings)
     try {
       Await.result(MongoStorage.ensureIndexes(), 60.seconds)
       val kafka = spark.readStream.format("kafka")
@@ -37,7 +35,6 @@ object TrendStream {
       query.awaitTermination()
     } finally {
       spark.stop()
-      monitor.close()
       MongoStorage.close()
     }
   }

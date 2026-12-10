@@ -2,7 +2,6 @@ package com.linkedin.recommender.kafkaConsumer
 
 import com.linkedin.recommender.common.{Keys, Settings, Spark}
 import com.linkedin.recommender.mongo.MongoStorage
-import com.linkedin.recommender.monitoring.StreamProgress
 import org.apache.kafka.clients.producer.{KafkaProducer, ProducerRecord}
 import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 import org.apache.spark.sql.functions.col
@@ -85,14 +84,12 @@ object RawJobStream {
   def main(args: Array[String]): Unit = {
     val settings = Settings()
     val spark = Spark.session("LinkedIn Raw Job Stream")
-    val monitor = new StreamProgress(spark, settings)
     try {
       Await.result(MongoStorage.ensureIndexes(), Timeout)
       println(s"[RawJobStream] ${settings.rawTopic} -> jobs + ${settings.cleanTopic}")
       start(spark, settings).awaitTermination()
     } finally {
       spark.stop()
-      monitor.close()
       MongoStorage.close()
     }
   }

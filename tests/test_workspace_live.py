@@ -83,7 +83,7 @@ def test_questionnaire_to_real_recommendations(workspace):
     assert any("Example A" in item.value for item in app.markdown)
 
 
-@pytest.mark.parametrize("entry", ["frontend/app.py", "dashboard/app.py"])
+@pytest.mark.parametrize("entry", ["frontend/app.py"])
 def test_previous_entry_points_use_the_integrated_workspace(workspace, entry):
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_file(str(ROOT / entry), default_timeout=20).run()

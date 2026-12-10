@@ -132,7 +132,7 @@ Data quality, pipeline monitor, and collector controls (use a second port such a
 python -m streamlit run dashboard/data_app.py --server.address="$STREAMLIT_SERVER_ADDRESS" --server.port=8502
 ```
 
-> Compatibility entry points: [data_app.py](data_app.py) (Data Console), [frontend/app.py](frontend/app.py), and [dashboard/app.py](dashboard/app.py) (User Workspace).
+> Entry points: [app.py](app.py) / [frontend/app.py](frontend/app.py) (User Workspace) and [dashboard/data_app.py](dashboard/data_app.py) (Data Console).
 
 ---
 

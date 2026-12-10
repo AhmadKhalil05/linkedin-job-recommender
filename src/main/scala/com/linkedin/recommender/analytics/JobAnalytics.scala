@@ -191,7 +191,7 @@ object JobAnalytics {
     var lastRun = 0L
     try {
       Await.result(MongoStorage.ping(), 30.seconds)
-      Await.result(MongoStorage.ensureCollectionsAndIndexes(), 30.seconds)
+      Await.result(MongoStorage.ensureIndexes(), 30.seconds)
       var active = true
       while (active) {
         val current = signature()

@@ -1,6 +1,6 @@
 package com.linkedin.recommender.analytics
 
-import com.linkedin.recommender.kafkaConsumer.RawJobStream
+import com.linkedin.recommender.common.{Settings, Spark}
 import com.linkedin.recommender.mongo.MongoStorage
 import com.mongodb.client.model.{Filters, ReplaceOptions, UpdateOptions}
 import org.apache.spark.sql.{DataFrame, SparkSession}
@@ -139,7 +139,7 @@ object JobAnalytics {
   }
 
   private def catalog(): Map[String, Seq[String]] = {
-    val path = Paths.get(RawJobStream.env("SKILL_CATALOG_PATH", "resources/skill_catalog.json"))
+    val path = Paths.get(Settings.env("SKILL_CATALOG_PATH", "resources/skill_catalog.json"))
     val json = new JSONObject(new String(Files.readAllBytes(path), UTF_8))
     json.keySet().asScala.map { key => key -> json.getJSONArray(key).toList.asScala.map(_.toString).toSeq }.toMap
   }
@@ -180,11 +180,11 @@ object JobAnalytics {
   }
 
   def main(args: Array[String]): Unit = {
-    val spark = RawJobStream.createSpark("Job Market Analytics")
+    val spark = Spark.session("Job Market Analytics")
     val watch = args.contains("--watch")
-    val interval = RawJobStream.env("ANALYTICS_INTERVAL_SECONDS", "300").toLong
+    val interval = Settings.env("ANALYTICS_INTERVAL_SECONDS", "300").toLong
     require(interval >= 5, "Analytics interval must be at least 5 seconds")
-    val trigger = Paths.get(RawJobStream.env("ANALYTICS_TRIGGER_FILE", "runtime/analytics.request"))
+    val trigger = Paths.get(Settings.env("ANALYTICS_TRIGGER_FILE", "runtime/analytics.request"))
     def requested(): String = if (Files.exists(trigger)) new String(Files.readAllBytes(trigger), UTF_8) else ""
     var previous = ""
     var request = ""

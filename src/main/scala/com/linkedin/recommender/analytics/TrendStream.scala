@@ -1,6 +1,6 @@
 package com.linkedin.recommender.analytics
 
-import com.linkedin.recommender.kafkaConsumer.RawJobStream
+import com.linkedin.recommender.common.{Keys, Settings, Spark}
 import com.linkedin.recommender.models.JobSchema
 import com.linkedin.recommender.mongo.MongoStorage
 import com.linkedin.recommender.monitoring.StreamProgress
@@ -44,7 +44,7 @@ object TrendStream {
         size(col("job_ids")).cast("long").as("job_count"))
 
   private[analytics] def writePartition(
-      settings: RawJobStream.Settings,
+      settings: Settings,
       windows: WindowSettings,
       rows: Iterator[Row]
   ): Unit = {
@@ -60,7 +60,7 @@ object TrendStream {
           val end = bounds.getAs[Timestamp]("end")
           val location = row.getAs[String]("location")
           val mode = row.getAs[String]("_ingestion_mode")
-          val key = RawJobStream.identity("unique_jobs_observed", settings.cleanTopic,
+          val key = Keys.of("unique_jobs_observed", settings.cleanTopic,
             windows.duration, windows.slide, windows.watermark, mode, location,
             start.toInstant.toString, end.toInstant.toString)
           val document = new MongoDocument("_id", key)
@@ -86,7 +86,7 @@ object TrendStream {
 
   def start(
       spark: SparkSession,
-      settings: RawJobStream.Settings,
+      settings: Settings,
       windows: WindowSettings
   ): StreamingQuery = {
     val kafka = spark.readStream.format("kafka")
@@ -105,13 +105,13 @@ object TrendStream {
   }
 
   def main(args: Array[String]): Unit = {
-    val settings = RawJobStream.settingsFromEnv()
+    val settings = Settings()
     val windows = WindowSettings(
-      RawJobStream.env("TREND_WINDOW", "10 minutes"),
-      RawJobStream.env("TREND_SLIDE", "5 minutes"),
-      RawJobStream.env("TREND_WATERMARK", "10 minutes")
+      Settings.env("TREND_WINDOW", "10 minutes"),
+      Settings.env("TREND_SLIDE", "5 minutes"),
+      Settings.env("TREND_WATERMARK", "10 minutes")
     )
-    val spark = RawJobStream.createSpark("LinkedIn Trend Stream")
+    val spark = Spark.session("LinkedIn Trend Stream")
     val monitor = new StreamProgress(spark, settings)
     var query: StreamingQuery = null
     try {

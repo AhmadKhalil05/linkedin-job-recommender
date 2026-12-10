@@ -1,2 +1,1 @@
-streamlit==1.67.0
-pymongo>=4.20,<5
+-r ../requirements.txt

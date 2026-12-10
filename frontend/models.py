@@ -1,4 +1,4 @@
-"""Typed contracts for the local recommendation demo."""
+"""Typed contracts shared by onboarding, MongoDB readers and recommendation cards."""
 
 from typing import NotRequired, TypedDict
 
@@ -26,6 +26,16 @@ class Job(TypedDict):
     description: str | None
     job_url: str
     role_family: NotRequired[str]
+    job_types: NotRequired[list[str]]
+    skills_source: NotRequired[str]
+    observed_at: NotRequired[str]
+    ingestion_mode: NotRequired[str]
+    salary_min: NotRequired[float | None]
+    salary_max: NotRequired[float | None]
+    currency: NotRequired[str]
+    salary_interval: NotRequired[str]
+    job_url_direct: NotRequired[str]
+    raw: NotRequired[dict]
 
 
 class RecommendationFilters(TypedDict):

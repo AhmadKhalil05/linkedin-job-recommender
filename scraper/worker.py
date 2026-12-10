@@ -140,8 +140,8 @@ class Worker:
                 self.store.log("INFO", f"{keyword} / {location}: {result['events']} events, {result['new_jobs']} new unique jobs; HTTP calls={calls}; offset {offset} → {following_offset}.")
                 if response.get("rate_limited"):
                     delay = policy.rate_limited(response.get("retry_after_seconds",0))
-                    self.store.log("WARNING", f"Observed 429; respecting Retry-After when supplied. Cooldown={int(delay)}s; adaptive interval={int(policy.interval)}s.")
-                    self.update(status="backoff", message=f"Source rate limit · interval raised to {int(policy.interval)}s")
+                    self.store.log("WARNING", f"Observed 429; respecting Retry-After when supplied. Cooldown={int(delay)}s; configured interval={int(policy.interval)}s.")
+                    self.update(status="backoff", message=f"Source rate limit · next request delayed by {int(delay)}s")
                 elif response.get("errors"):
                     source_error = compact(response["errors"])
                     delay = policy.failed()
@@ -153,7 +153,7 @@ class Worker:
                     self.store.set_meta(rotation_key, rotation)
                     for source, warnings in response.get("warnings", {}).items():
                         self.store.log("WARNING", f"{source}: {warnings}")
-                    self.update(status="waiting", message=f"Batch saved · adaptive interval {int(policy.interval)}s")
+                    self.update(status="waiting", message=f"Batch saved · configured pause {int(policy.interval)}s")
             except StopRequested:
                 raise
             except OSError:

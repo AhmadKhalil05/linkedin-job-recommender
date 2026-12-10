@@ -58,3 +58,9 @@ project/project/
 
 # Logs
 *.log
+
+# Local pipeline state and generated reports
+runtime/*
+!runtime/.gitkeep
+checkpoints/*
+!checkpoints/.gitkeep

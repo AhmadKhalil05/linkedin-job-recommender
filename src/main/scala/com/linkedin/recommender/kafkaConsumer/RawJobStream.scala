@@ -3,6 +3,7 @@ package com.linkedin.recommender.kafkaConsumer
 import com.linkedin.recommender.kafkaFilter.JobBloomFilter
 import com.linkedin.recommender.models.JobSchema
 import com.linkedin.recommender.mongo.MongoStorage
+import com.linkedin.recommender.monitoring.StreamProgress
 import com.mongodb.client.model.{BulkWriteOptions, Filters, UpdateOneModel, UpdateOptions, WriteModel}
 import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.producer.{KafkaProducer, ProducerConfig, ProducerRecord}
@@ -60,14 +61,16 @@ object RawJobStream {
 
   def createSpark(name: String): SparkSession = {
     val conf = new SparkConf().setAppName(name)
-    if (!conf.contains("spark.master")) conf.setMaster("local[2]")
+    if (!conf.contains("spark.master")) conf.setMaster(env("SPARK_MASTER", "local[2]"))
     conf.setIfMissing("spark.sql.shuffle.partitions", "8")
     if (conf.get("spark.master").startsWith("local")) {
       conf.setIfMissing("spark.driver.bindAddress", "127.0.0.1")
       conf.setIfMissing("spark.driver.host", "127.0.0.1")
     }
-    SparkSession.builder().config(conf)
+    val spark = SparkSession.builder().config(conf)
       .config("spark.sql.session.timeZone", "UTC").getOrCreate()
+    spark.sparkContext.setLogLevel("WARN")
+    spark
   }
 
   def identity(parts: String*): String = {
@@ -88,7 +91,7 @@ object RawJobStream {
       col("partition").as("kafka_partition"),
       col("offset").as("kafka_offset")
     ).withColumn("data", from_json(col("raw_json"), JobSchema.rawJobSchema))
-      .select("data.*", "kafka_time", "kafka_topic", "kafka_partition", "kafka_offset")
+      .select("data.*", "raw_json", "kafka_time", "kafka_topic", "kafka_partition", "kafka_offset")
       .withColumn("id", coalesce(nonBlank(col("id")), nonBlank(col("job_url"))))
       .withColumn("title", nonBlank(col("title")))
       .withColumn("location", coalesce(nonBlank(col("location")), lit("Undisclosed")))
@@ -97,9 +100,13 @@ object RawJobStream {
       .withColumn("_event_id", coalesce(nonBlank(col("_event_id")),
         sha2(to_json(struct(col("kafka_topic"), col("kafka_partition"), col("kafka_offset"))), 256)))
       .withColumn("valid", col("id").isNotNull && col("title").isNotNull && col("timestamp").isNotNull)
+      .withColumn("rejection_reason", concat_ws(", ",
+        when(col("id").isNull, lit("Missing job identity")),
+        when(col("title").isNull, lit("Missing job title")),
+        when(col("timestamp").isNull, lit("Invalid event timestamp"))))
       .withColumn("payload", to_json(struct(fields: _*),
         Map("timestampFormat" -> "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")))
-      .select("id", "_event_id", "_ingestion_mode", "timestamp", "payload", "valid")
+      .select("id", "_event_id", "_ingestion_mode", "timestamp", "payload", "valid", "rejection_reason", "raw_json", "kafka_topic", "kafka_partition", "kafka_offset")
   }
 
   // Executor-local optimization only. MongoDB is the durable authority on event delivery.
@@ -236,7 +243,26 @@ object RawJobStream {
         batch.persist(StorageLevel.MEMORY_AND_DISK)
         try {
           val rejected = batch.filter(!col("valid")).count()
-          if (rejected > 0) System.err.println(s"[RawJobStream batch=$batchId] rejected=$rejected; inspect raw topic")
+          if (rejected > 0) {
+            batch.filter(!col("valid")).foreachPartition { rows: Iterator[Row] =>
+              val client = MongoClient(settings.mongoUri)
+              try {
+                val collection = client.getDatabase(settings.database).getCollection[MongoDocument]("rejected_events")
+                rows.grouped(settings.writeBatchSize).foreach { group =>
+                  val writes: Seq[WriteModel[MongoDocument]] = group.map { row =>
+                    val key = identity("rejected", row.getAs[String]("kafka_topic"), row.getAs[Int]("kafka_partition").toString, row.getAs[Long]("kafka_offset").toString)
+                    val record = new MongoDocument("reason", row.getAs[String]("rejection_reason"))
+                      .append("raw_json", row.getAs[String]("raw_json")).append("topic", row.getAs[String]("kafka_topic"))
+                      .append("partition", row.getAs[Int]("kafka_partition")).append("offset", row.getAs[Long]("kafka_offset"))
+                      .append("rejected_at", new Date())
+                    new UpdateOneModel[MongoDocument](Filters.eq("_id", key), new MongoDocument("$setOnInsert", record), new UpdateOptions().upsert(true))
+                  }
+                  Await.result(collection.bulkWrite(writes).toFuture(), 30.seconds)
+                }
+              } finally client.close()
+            }
+            System.err.println(s"[RawJobStream batch=$batchId] rejected=$rejected; stored in rejected_events")
+          }
           batch.filter(col("valid")).foreachPartition { rows: Iterator[Row] =>
             processPartition(settings, rows)
           }
@@ -247,6 +273,7 @@ object RawJobStream {
   def main(args: Array[String]): Unit = {
     val settings = settingsFromEnv()
     val spark = createSpark("LinkedIn Raw Job Stream")
+    val monitor = new StreamProgress(spark, settings)
     var query: StreamingQuery = null
     try {
       Await.result(MongoStorage.ping(), 30.seconds)
@@ -262,7 +289,7 @@ object RawJobStream {
       query.awaitTermination()
     } finally {
       try { if (query != null && query.isActive) query.stop() }
-      finally { spark.stop(); MongoStorage.close() }
+      finally { spark.stop(); monitor.close(); MongoStorage.close() }
     }
   }
 }

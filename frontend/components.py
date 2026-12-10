@@ -1,656 +1,23 @@
-"""LinkedIn-themed UI components with smooth animations and custom header."""
+"""Small, accessible UI components for the integrated job workspace."""
 
 import html
+import json
+import math
+from pathlib import Path
 
 import streamlit as st
+from bson import json_util
 
-from models import Job, Profile
+from frontend.models import Job, Profile
+from frontend.job_data import canonical_skill, compute_match_score, matching_reasons, safe_url, score_breakdown
 
 
-def _esc(value: object) -> str:
+def _esc(value):
     return html.escape("" if value is None else str(value), quote=True)
 
 
-def apply_styles() -> None:
-    st.markdown(
-        """
-        <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
-
-        :root {
-          --li-bg: #F4F2EE;
-          --li-surface: #FFFFFF;
-          --li-blue: #0A66C2;
-          --li-blue-dark: #004182;
-          --li-blue-soft: #EBF4FD;
-          --li-green: #057642;
-          --li-green-soft: #EDF7F1;
-          --li-ink: #191919;
-          --li-ink-soft: #434343;
-          --li-muted: #666666;
-          --li-border: #E0DFDC;
-          --li-border-hover: #BDBBB6;
-        }
-
-        /* Animations */
-        @keyframes fadeSlideUp {
-          0% {
-            opacity: 0;
-            transform: translateY(14px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-
-        @keyframes fadeIn {
-          0% { opacity: 0; }
-          100% { opacity: 1; }
-        }
-
-        @keyframes pulseRing {
-          0% { box-shadow: 0 0 0 0 rgba(10, 102, 194, 0.35); }
-          70% { box-shadow: 0 0 0 7px rgba(10, 102, 194, 0); }
-          100% { box-shadow: 0 0 0 0 rgba(10, 102, 194, 0); }
-        }
-
-        @keyframes shimmerBar {
-          0% { background-position: 0% 50%; }
-          100% { background-position: 200% 50%; }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-          *, *::before, *::after {
-            animation-duration: 0.01ms !important;
-            transition-duration: 0.01ms !important;
-          }
-        }
-
-        html, body, [class*="css"], .stApp {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-          color: var(--li-ink);
-          background-color: var(--li-bg);
-        }
-
-        h1, h2, h3 {
-          font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important;
-          letter-spacing: -0.025em;
-          color: var(--li-ink) !important;
-        }
-
-        /* Remove Streamlit default top bar, deploy button, menu & footer */
-        [data-testid="stToolbar"],
-        [data-testid="stDecoration"],
-        [data-testid="stStatusWidget"],
-        [data-testid="stAppDeployButton"],
-        #MainMenu,
-        footer {
-          display: none !important;
-          visibility: hidden !important;
-        }
-
-        [data-testid="stHeader"] {
-          background: transparent !important;
-          border-bottom: none !important;
-          height: 0 !important;
-          min-height: 0 !important;
-          padding: 0 !important;
-        }
-
-        .block-container {
-          max-width: 1040px;
-          padding: 1.5rem 2.25rem 4rem !important;
-          animation: fadeIn 0.35s ease-out;
-        }
-
-        /* Sidebar */
-        [data-testid="stSidebar"] {
-          background-color: var(--li-surface);
-          border-right: 1px solid var(--li-border);
-        }
-
-        /* Cards & Forms */
-        [data-testid="stVerticalBlockBorderWrapper"] {
-          background: var(--li-surface);
-          border: 1px solid var(--li-border);
-          border-radius: 12px;
-          padding: 0.45rem 0.35rem;
-          box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-          transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
-                      border-color 200ms ease,
-                      box-shadow 220ms ease;
-          animation: fadeSlideUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
-        }
-
-        [data-testid="stVerticalBlockBorderWrapper"]:hover {
-          border-color: rgba(10, 102, 194, 0.38);
-          box-shadow: 0 10px 24px -8px rgba(10, 102, 194, 0.14);
-          transform: translateY(-2px);
-        }
-
-        [data-testid="stForm"] {
-          background: #FAF9F7;
-          border: 1px solid var(--li-border);
-          border-radius: 10px;
-        }
-
-        /* LinkedIn Buttons */
-        .stButton > button, .stLinkButton > a {
-          border-radius: 999px !important;
-          min-height: 2.65rem;
-          font-weight: 600;
-          font-size: 0.9rem;
-          padding: 0 1.25rem;
-          transition: transform 160ms ease, box-shadow 180ms ease, background-color 160ms ease, border-color 160ms ease;
-        }
-
-        .stButton > button:hover, .stLinkButton > a:hover {
-          transform: translateY(-1px);
-        }
-
-        .stButton > button[kind="primary"],
-        .stLinkButton > a[kind="primary"],
-        [data-testid="stFormSubmitButton"] > button[kind="primaryFormSubmit"] {
-          background-color: var(--li-blue) !important;
-          border: 1px solid var(--li-blue) !important;
-          color: #FFFFFF !important;
-          box-shadow: 0 4px 12px rgba(10, 102, 194, 0.22);
-        }
-
-        .stButton > button[kind="primary"]:hover,
-        .stLinkButton > a[kind="primary"]:hover,
-        [data-testid="stFormSubmitButton"] > button[kind="primaryFormSubmit"]:hover {
-          background-color: var(--li-blue-dark) !important;
-          border-color: var(--li-blue-dark) !important;
-          box-shadow: 0 6px 18px rgba(10, 102, 194, 0.32);
-          color: #FFFFFF !important;
-        }
-
-        .stButton > button:not([kind="primary"]),
-        .stLinkButton > a:not([kind="primary"]) {
-          background-color: #FFFFFF !important;
-          border: 1px solid var(--li-blue) !important;
-          color: var(--li-blue) !important;
-        }
-
-        .stButton > button:not([kind="primary"]):hover,
-        .stLinkButton > a:not([kind="primary"]):hover {
-          background-color: var(--li-blue-soft) !important;
-          border-color: var(--li-blue-dark) !important;
-          color: var(--li-blue-dark) !important;
-        }
-
-        /* Inputs */
-        .stTextInput input,
-        .stTextArea textarea,
-        [data-baseweb="select"] > div {
-          background-color: #FFFFFF !important;
-          border: 1px solid #C8C6C2 !important;
-          border-radius: 8px !important;
-          color: var(--li-ink) !important;
-          transition: border-color 150ms ease, box-shadow 150ms ease;
-        }
-
-        .stTextInput input:focus,
-        .stTextArea textarea:focus {
-          border-color: var(--li-blue) !important;
-          box-shadow: 0 0 0 2px rgba(10, 102, 194, 0.16) !important;
-        }
-
-        [data-baseweb="tag"] {
-          background-color: var(--li-blue-soft) !important;
-          border: 1px solid rgba(10, 102, 194, 0.3) !important;
-          border-radius: 999px !important;
-          color: var(--li-blue-dark) !important;
-        }
-
-        [data-testid="stExpander"] {
-          background: #FAF9F7;
-          border: 1px solid var(--li-border);
-          border-radius: 10px;
-        }
-
-        /* LinkedIn Brand Navbar */
-        .li-navbar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 1rem;
-          background: var(--li-surface);
-          border: 1px solid var(--li-border);
-          border-radius: 12px;
-          padding: 0.85rem 1.25rem;
-          margin-bottom: 1.4rem;
-          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
-          animation: fadeSlideUp 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-
-        .li-brand-wrap {
-          display: flex;
-          align-items: center;
-          gap: 0.75rem;
-        }
-
-        .li-mark {
-          width: 38px;
-          height: 38px;
-          border-radius: 8px;
-          background: var(--li-blue);
-          color: #FFFFFF;
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-weight: 800;
-          font-size: 1.2rem;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          letter-spacing: -0.04em;
-          box-shadow: 0 4px 12px rgba(10, 102, 194, 0.25);
-          flex-shrink: 0;
-        }
-
-        .li-brand-title {
-          font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-          font-size: 1.12rem;
-          font-weight: 700;
-          color: var(--li-ink);
-          line-height: 1.15;
-          letter-spacing: -0.02em;
-        }
-
-        .li-brand-sub {
-          font-size: 0.78rem;
-          color: var(--li-muted);
-          margin-top: 2px;
-        }
-
-        .li-nav-pill {
-          display: inline-flex;
-          align-items: center;
-          gap: 0.45rem;
-          padding: 0.34rem 0.85rem;
-          border-radius: 999px;
-          background: var(--li-blue-soft);
-          border: 1px solid rgba(10, 102, 194, 0.22);
-          color: var(--li-blue-dark);
-          font-size: 0.76rem;
-          font-weight: 600;
-          white-space: nowrap;
-        }
-
-        .li-nav-dot {
-          width: 7px;
-          height: 7px;
-          border-radius: 50%;
-          background: var(--li-blue);
-          animation: pulseRing 2.2s infinite;
-        }
-
-        /* Welcome Hero */
-        .hero-eyebrow {
-          display: inline-block;
-          padding: 0.28rem 0.75rem;
-          border-radius: 999px;
-          background: var(--li-blue-soft);
-          color: var(--li-blue);
-          font-size: 0.72rem;
-          font-weight: 700;
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-          margin-bottom: 0.85rem;
-        }
-
-        .hero-heading {
-          font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-          font-size: clamp(1.9rem, 3.6vw, 2.6rem);
-          font-weight: 800;
-          line-height: 1.12;
-          letter-spacing: -0.03em;
-          color: var(--li-ink);
-          margin: 0 0 0.85rem 0;
-        }
-
-        .hero-accent {
-          color: var(--li-blue);
-        }
-
-        .hero-copy {
-          font-size: 0.98rem;
-          line-height: 1.65;
-          color: var(--li-ink-soft);
-          margin-bottom: 1.45rem;
-          max-width: 500px;
-        }
-
-        .path-item {
-          padding: 0.9rem 1rem;
-          border: 1px solid var(--li-border);
-          border-radius: 10px;
-          background: #FAF9F7;
-          margin-bottom: 0.7rem;
-          transition: transform 180ms ease, border-color 180ms ease, background-color 180ms ease;
-          animation: fadeSlideUp 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
-        }
-
-        .path-item:nth-child(1) { animation-delay: 0.06s; }
-        .path-item:nth-child(2) { animation-delay: 0.14s; }
-        .path-item:nth-child(3) { animation-delay: 0.22s; }
-
-        .path-item:hover {
-          transform: translateX(4px);
-          border-color: rgba(10, 102, 194, 0.35);
-          background: var(--li-blue-soft);
-        }
-
-        .path-num {
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-size: 0.72rem;
-          font-weight: 700;
-          color: var(--li-blue);
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-        }
-
-        .path-title {
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-size: 0.95rem;
-          font-weight: 700;
-          color: var(--li-ink);
-          margin-top: 2px;
-        }
-
-        .path-desc {
-          font-size: 0.82rem;
-          color: var(--li-muted);
-          margin-top: 2px;
-          line-height: 1.45;
-        }
-
-        /* Animated Stepper */
-        .li-progress-track {
-          width: 100%;
-          height: 5px;
-          background: #E2E0DC;
-          border-radius: 999px;
-          overflow: hidden;
-          margin-bottom: 0.85rem;
-        }
-
-        .li-progress-fill {
-          height: 100%;
-          border-radius: 999px;
-          background: linear-gradient(90deg, #0A66C2, #378FE9, #0A66C2);
-          background-size: 200% 100%;
-          transition: width 0.45s cubic-bezier(0.16, 1, 0.3, 1);
-          animation: shimmerBar 2.8s linear infinite;
-        }
-
-        .min-stepper {
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 0.75rem;
-          margin-bottom: 1.25rem;
-        }
-
-        .min-step {
-          display: flex;
-          align-items: center;
-          gap: 0.7rem;
-          padding: 0.75rem 0.95rem;
-          border-radius: 10px;
-          border: 1px solid var(--li-border);
-          background: var(--li-surface);
-          transition: border-color 200ms ease, box-shadow 200ms ease;
-        }
-
-        .min-step.active {
-          border-color: var(--li-blue);
-          background: var(--li-blue-soft);
-          box-shadow: 0 4px 14px rgba(10, 102, 194, 0.1);
-        }
-
-        .min-step.done {
-          border-color: rgba(5, 118, 66, 0.35);
-          background: var(--li-green-soft);
-        }
-
-        .min-step-circle {
-          width: 28px;
-          height: 28px;
-          border-radius: 50%;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          font-size: 0.78rem;
-          font-weight: 700;
-          flex-shrink: 0;
-          background: #EAE8E4;
-          color: var(--li-muted);
-        }
-
-        .min-step.active .min-step-circle {
-          background: var(--li-blue);
-          color: #FFFFFF;
-          animation: pulseRing 2s infinite;
-        }
-
-        .min-step.done .min-step-circle {
-          background: var(--li-green);
-          color: #FFFFFF;
-        }
-
-        .min-step-num {
-          font-size: 0.68rem;
-          font-weight: 700;
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-          color: var(--li-muted);
-        }
-
-        .min-step.active .min-step-num { color: var(--li-blue); }
-        .min-step.done .min-step-num { color: var(--li-green); }
-
-        .min-step-name {
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-size: 0.9rem;
-          font-weight: 700;
-          color: var(--li-ink);
-        }
-
-        .step-note {
-          color: var(--li-muted);
-          font-size: 0.9rem;
-          margin-bottom: 0.75rem;
-        }
-
-        .field-error {
-          padding: 0.5rem 0.75rem;
-          border-radius: 8px;
-          border: 1px solid #FCA5A5;
-          background: #FEF2F2;
-          color: #991B1B;
-          font-size: 0.82rem;
-          margin: 0.3rem 0 0.65rem;
-          animation: fadeSlideUp 0.25s ease-out;
-        }
-
-        /* Profile Summary */
-        .dossier-grid {
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 1.15rem;
-          padding: 0.4rem 0.2rem;
-        }
-
-        .dossier-col {
-          padding: 1rem 1.15rem;
-          border: 1px solid var(--li-border);
-          border-radius: 10px;
-          background: #FAF9F7;
-        }
-
-        .dossier-eyebrow {
-          font-size: 0.7rem;
-          font-weight: 700;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: var(--li-blue);
-          margin-bottom: 0.8rem;
-        }
-
-        .dossier-row { margin-bottom: 0.75rem; }
-        .dossier-row:last-child { margin-bottom: 0; }
-
-        .dossier-label {
-          font-size: 0.75rem;
-          color: var(--li-muted);
-        }
-
-        .dossier-value {
-          font-size: 0.95rem;
-          font-weight: 600;
-          color: var(--li-ink);
-          margin-top: 1px;
-        }
-
-        /* User Summary KPIs */
-        .min-kpi-grid {
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 0.9rem;
-          margin: 0.85rem 0 1.4rem;
-        }
-
-        .min-kpi {
-          background: var(--li-surface);
-          border: 1px solid var(--li-border);
-          border-radius: 10px;
-          padding: 0.95rem 1.15rem;
-          animation: fadeSlideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
-          transition: transform 180ms ease, border-color 180ms ease;
-        }
-
-        .min-kpi:hover {
-          transform: translateY(-2px);
-          border-color: rgba(10, 102, 194, 0.35);
-        }
-
-        .min-kpi-label {
-          font-size: 0.72rem;
-          font-weight: 600;
-          text-transform: uppercase;
-          letter-spacing: 0.06em;
-          color: var(--li-muted);
-        }
-
-        .min-kpi-value {
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-size: 1.65rem;
-          font-weight: 700;
-          color: var(--li-blue);
-          margin-top: 0.2rem;
-          font-variant-numeric: tabular-nums;
-        }
-
-        /* Job Cards */
-        .min-job-top {
-          display: flex;
-          align-items: flex-start;
-          justify-content: space-between;
-          gap: 1rem;
-          margin-bottom: 0.35rem;
-        }
-
-        .min-job-title {
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-size: 1.14rem;
-          font-weight: 700;
-          color: var(--li-blue-dark);
-          letter-spacing: -0.02em;
-          line-height: 1.3;
-        }
-
-        .min-job-meta {
-          font-size: 0.875rem;
-          color: var(--li-muted);
-          margin-bottom: 0.85rem;
-        }
-
-        .min-job-meta strong {
-          color: var(--li-ink);
-          font-weight: 600;
-        }
-
-        .min-score-badge {
-          display: inline-flex;
-          align-items: center;
-          padding: 0.26rem 0.72rem;
-          border-radius: 999px;
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-size: 0.78rem;
-          font-weight: 700;
-          white-space: nowrap;
-          border: 1px solid rgba(10, 102, 194, 0.25);
-          background: var(--li-blue-soft);
-          color: var(--li-blue-dark);
-        }
-
-        .min-score-badge.high {
-          background: var(--li-green-soft);
-          border-color: rgba(5, 118, 66, 0.32);
-          color: var(--li-green);
-        }
-
-        .min-tags {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 0.4rem;
-          margin: 0.25rem 0 0.85rem;
-        }
-
-        .min-tag {
-          display: inline-flex;
-          align-items: center;
-          padding: 0.22rem 0.68rem;
-          border-radius: 999px;
-          font-size: 0.75rem;
-          font-weight: 500;
-          background: #F4F2EE;
-          border: 1px solid var(--li-border);
-          color: var(--li-ink-soft);
-          transition: transform 140ms ease, background-color 140ms ease;
-        }
-
-        .min-tag:hover {
-          transform: translateY(-1px);
-        }
-
-        .min-tag.matched {
-          background: var(--li-blue-soft);
-          border-color: rgba(10, 102, 194, 0.35);
-          color: var(--li-blue-dark);
-          font-weight: 600;
-        }
-
-        .min-reasons {
-          font-size: 0.82rem;
-          color: var(--li-ink-soft);
-          padding: 0.55rem 0.85rem;
-          border-left: 3px solid var(--li-blue);
-          background: #F8FAFC;
-          border-radius: 0 8px 8px 0;
-          margin-bottom: 0.85rem;
-        }
-
-        @media (max-width: 720px) {
-          .block-container { padding: 1rem 0.9rem 2.5rem !important; }
-          .min-stepper, .dossier-grid, .min-kpi-grid { grid-template-columns: 1fr; }
-          .li-navbar { flex-direction: column; align-items: flex-start; }
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+def apply_styles():
+    st.markdown("<style>" + (Path(__file__).with_name("styles.css")).read_text() + "</style>", unsafe_allow_html=True)
 
 
 def render_app_header(badge_text: str = "Career Discovery") -> None:
@@ -660,7 +27,7 @@ def render_app_header(badge_text: str = "Career Discovery") -> None:
         '<div class="li-mark">in</div>'
         '<div>'
         '<div class="li-brand-title">LinkedIn Job Recommender</div>'
-        '<div class="li-brand-sub">Tailored opportunities matched to your skills and preferences</div>'
+        '<div class="li-brand-sub">Jobs, skills and market insights</div>'
         '</div>'
         '</div>'
         f'<div class="li-nav-pill"><span class="li-nav-dot"></span>{_esc(badge_text)}</div>'
@@ -683,7 +50,7 @@ def render_progress(step: int) -> None:
     for idx, label, name in items:
         if idx < step:
             cls = "done"
-            badge = "✓"
+            badge = str(idx)
         elif idx == step:
             cls = "active"
             badge = str(idx)
@@ -760,151 +127,73 @@ def render_kpi_row(items: list[tuple[str, str]]) -> None:
     st.markdown(f'<div class="min-kpi-grid">{cards}</div>', unsafe_allow_html=True)
 
 
-def compute_match_score(profile: Profile, job: Job) -> int:
-    """Compute a deterministic 0-100 compatibility score from profile overlap."""
-    score = 0
-
-    target = profile.get("target_role", "").strip().casefold()
-    title = job.get("title", "").casefold()
-    if target:
-        if target == title:
-            score += 35
-        elif target in title or title in target:
-            score += 28
-        else:
-            target_tokens = {tok for tok in target.split() if len(tok) > 2}
-            title_tokens = {tok for tok in title.split() if len(tok) > 2}
-            if target_tokens & title_tokens:
-                score += 18
-
-    user_skills = {s.strip().casefold() for s in profile.get("skills", []) if s.strip()}
-    job_skills = [s.strip() for s in (job.get("skills") or []) if s.strip()]
-    if user_skills and job_skills:
-        matched_count = sum(1 for s in job_skills if s.casefold() in user_skills)
-        score += round((matched_count / len(job_skills)) * 40)
-    elif not user_skills:
-        score += 20
-
-    preference = profile.get("work_preference", "Any")
-    arrangement = job.get("work_arrangement")
-    if preference == "Any" or (arrangement and arrangement == preference):
-        score += 10
-
-    experience = profile.get("experience_level", "")
-    if not experience or job.get("experience_level") == experience:
-        score += 10
-
-    country = profile.get("country", "Any location")
-    city = profile.get("city", "").strip().casefold()
-    location = job.get("location", "").casefold()
-    preferred_place = city or (country.casefold() if country != "Any location" else "")
-    if not preferred_place or preferred_place in location:
-        score += 5
-
-    return max(0, min(100, score))
+def salary_text(job):
+    def amount(value):
+        return f"{value:,.0f}" if isinstance(value, (float, int)) and math.isfinite(value) else ""
+    low, high = amount(job.get("salary_min")), amount(job.get("salary_max"))
+    if not low and not high:
+        return "Salary not provided"
+    bounds = f"{low}–{high}" if low and high else f"From {low}" if low else f"Up to {high}"
+    return " ".join(part for part in (job.get("currency", ""), bounds, f"/ {job['salary_interval']}" if job.get("salary_interval") else "(period not specified)") if part)
 
 
-def matching_reasons(profile: Profile, job: Job) -> list[str]:
-    reasons = []
-    target = profile.get("target_role", "").strip().casefold()
-    title = job.get("title", "").casefold()
-    if target and (target in title or title in target):
-        reasons.append("Matches target role")
-
-    skills = {skill.strip().casefold(): skill.strip() for skill in profile.get("skills", []) if skill.strip()}
-    overlap = [skill for skill in job.get("skills", []) if skill.casefold() in skills]
-    if overlap:
-        reasons.append(f"Matched skills: {', '.join(overlap[:4])}")
-
-    preference = profile.get("work_preference", "Any")
-    if preference in ("Remote", "Hybrid", "On-site") and job.get("work_arrangement") == preference:
-        reasons.append(f"Matches {preference.lower()} preference")
-
-    country = profile.get("country", "Any location")
-    city = profile.get("city", "").strip().casefold()
-    location = job.get("location", "").casefold()
-    preferred_place = city or (country.casefold() if country != "Any location" else "")
-    if preferred_place and preferred_place in location:
-        reasons.append("Matches preferred location")
-
-    experience = profile.get("experience_level", "")
-    if experience and job.get("experience_level") == experience:
-        reasons.append("Matches experience level")
-    return reasons
+def render_job_details(job):
+    description_tab, facts_tab, record_tab = st.tabs(["Description", "Company and pay", "Source record"])
+    with description_tab:
+        st.write(job.get("description") or "The source did not provide a description for this observation.")
+        st.caption("Skills source: " + job.get("skills_source", "Not available"))
+    with facts_tab:
+        st.write(salary_text(job))
+        raw = job.get("raw", {})
+        fields = ["company_industry", "company_num_employees", "company_revenue", "company_addresses", "company_rating", "company_reviews_count", "vacancy_count", "job_function", "job_level", "salary_source", "search_keyword", "target_location"]
+        rows = [{"Field": field.replace("_", " ").title(), "Value": str(raw[field])} for field in fields if raw.get(field) is not None and str(raw[field]).strip()]
+        if rows:
+            st.dataframe(rows, hide_index=True, use_container_width=True)
+        if raw.get("company_description"):
+            st.write(raw["company_description"])
+        company_url = safe_url(raw.get("company_url") or raw.get("company_url_direct"))
+        if company_url:
+            st.link_button("Company page", company_url)
+        direct_url = safe_url(job.get("job_url_direct"))
+        if direct_url:
+            st.link_button("Employer application page", direct_url)
+    with record_tab:
+        st.caption(f"Job ID: {job['id']} · Source: {job.get('ingestion_mode', 'unknown')}")
+        st.caption(f"Posted: {job.get('date_posted') or 'Not provided'} · Observed (UTC): {job.get('observed_at') or 'Not provided'}")
+        raw = job.get("raw", {})
+        st.json(json.loads(json_util.dumps(raw)))
 
 
-def render_job_card(job: Job, profile: Profile, match_score: int | None = None) -> None:
-    title = job.get("title") or "Untitled Role"
-    company = job.get("company") or "Company not specified"
-    location = job.get("location") or "Location not specified"
-    date_posted = job.get("date_posted") or ""
-    arrangement = job.get("work_arrangement") or ""
-    experience = job.get("experience_level") or ""
-    job_type = job.get("job_type") or ""
-    job_skills = job.get("skills") or []
-
+def render_job_card(job: Job, profile: Profile, match_score=None):
     score = compute_match_score(profile, job) if match_score is None else match_score
-    badge_cls = "min-score-badge high" if score >= 75 else "min-score-badge"
-
-    user_skills = {s.strip().casefold() for s in profile.get("skills", []) if s.strip()}
-    tags_html = [
-        f'<span class="{"min-tag matched" if s.strip().casefold() in user_skills else "min-tag"}">{_esc(s)}</span>'
-        for s in job_skills
-    ]
-    skills_section = f'<div class="min-tags">{"".join(tags_html)}</div>' if tags_html else ""
-
-    reasons = matching_reasons(profile, job)
-    reasons_html = (
-        f'<div class="min-reasons">{" &middot; ".join(_esc(r) for r in reasons)}</div>'
-        if reasons
-        else ""
-    )
-
-    meta_bits = [f"<strong>{_esc(company)}</strong>", _esc(location)]
-    if arrangement:
-        meta_bits.append(_esc(arrangement))
-    if experience:
-        meta_bits.append(_esc(experience))
-    if job_type:
-        meta_bits.append(_esc(job_type))
-    if date_posted:
-        meta_bits.append(f"Posted {_esc(date_posted)}")
-    meta_html = " &middot; ".join(meta_bits)
-
-    card_html = (
-        '<div class="min-job-top">'
-        f'<div class="min-job-title">{_esc(title)}</div>'
-        f'<span class="{badge_cls}">{score}% Match</span>'
-        '</div>'
-        f'<div class="min-job-meta">{meta_html}</div>'
-        f'{skills_section}'
-        f'{reasons_html}'
-    )
-
+    badge = "min-score-badge high" if score >= 75 else "min-score-badge"
+    meta = [job.get("company"), job.get("location"), job.get("work_arrangement"), job.get("experience_level"), job.get("job_type")]
+    st.markdown("", unsafe_allow_html=False)
     with st.container(border=True):
-        st.markdown(card_html, unsafe_allow_html=True)
+        st.markdown(f'<div class="min-job-top"><div class="min-job-title">{_esc(job["title"])}</div><span class="{badge}">{score}/100 compatibility</span></div><div class="min-job-meta">' + " &middot; ".join(_esc(value) for value in meta if value) + '</div>', unsafe_allow_html=True)
+        wanted = {canonical_skill(skill).casefold() for skill in profile.get("skills", [])}
+        render_skill_pills(job.get("skills", []), highlighted=wanted)
+        reasons = matching_reasons(profile, job)
+        if reasons:
+            st.markdown('<div class="min-reasons">' + ' &middot; '.join(_esc(reason) for reason in reasons) + '</div>', unsafe_allow_html=True)
+        st.caption(salary_text(job))
+        if job.get("date_posted"):
+            st.caption("Posted " + job["date_posted"])
+        elif job.get("observed_at"):
+            st.caption("Publication date unavailable · observed " + job["observed_at"][:10])
+        url = safe_url(job.get("job_url"))
+        if url:
+            st.link_button("Open job posting", url, type="primary")
+        with st.expander("Job details and score explanation"):
+            st.dataframe([{"Factor": factor, "Points": value, "Maximum": maximum} for (factor, value), maximum in zip(score_breakdown(profile, job).items(), [35, 40, 10, 10, 5])], hide_index=True, use_container_width=True)
+            st.caption("A transparent rule-based score, not an estimated hiring probability. Missing evidence earns no points; location and work defaults are neutral preferences.")
+            render_job_details(job)
 
-        action_col, details_col = st.columns([1.15, 3.35])
-        with action_col:
-            url = job.get("job_url")
-            if url:
-                st.link_button("Apply on LinkedIn", url, type="primary", use_container_width=True)
-            else:
-                st.button(
-                    "Apply on LinkedIn",
-                    disabled=True,
-                    key=f"view_missing_{job.get('id', 'job')}",
-                    use_container_width=True,
-                )
-        with details_col:
-            with st.expander("Role description"):
-                st.write(job.get("description") or "Full role details are available on the LinkedIn job posting.")
 
-
-def loading_state(message: str = "Finding matching roles..."):
+def loading_state(message="Loading jobs..."):
     return st.spinner(message)
 
 
-def render_error_state(message: str, retry_key: str = "retry_recommendations") -> bool:
+def render_error_state(message, retry_key="retry_recommendations"):
     st.error(message)
     return st.button("Retry", key=retry_key)

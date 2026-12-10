@@ -116,7 +116,7 @@ object TrendStream {
     var query: StreamingQuery = null
     try {
       Await.result(MongoStorage.ping(), 30.seconds)
-      Await.result(MongoStorage.ensureCollectionsAndIndexes(), 30.seconds)
+      Await.result(MongoStorage.ensureIndexes(), 30.seconds)
       query = start(spark, settings, windows)
       println(s"[TrendStream] ${settings.cleanTopic} -> market_trends")
       query.awaitTermination()

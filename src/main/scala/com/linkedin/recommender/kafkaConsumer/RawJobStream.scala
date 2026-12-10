@@ -277,7 +277,7 @@ object RawJobStream {
     var query: StreamingQuery = null
     try {
       Await.result(MongoStorage.ping(), 30.seconds)
-      Await.result(MongoStorage.ensureCollectionsAndIndexes(), 30.seconds)
+      Await.result(MongoStorage.ensureIndexes(), 30.seconds)
       val props = new Properties()
       props.put("bootstrap.servers", settings.bootstrapServers)
       val admin = AdminClient.create(props)

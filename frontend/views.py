@@ -12,19 +12,22 @@ import pandas as pd
 import streamlit as st
 from pymongo.errors import PyMongoError
 
-from frontend.components import render_job_details, render_kpi_row
+from frontend.components import (
+    LIVE_REFRESH_SECONDS, live_fragment, render_job_details, render_kpi_row, render_live_status,
+)
 from frontend.job_data import parse_datetime, safe_url
 from frontend.repository import get_repository
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@st.cache_data(ttl=15)
+# Shared across sessions, so many open tabs still cost one aggregation per refresh.
+@st.cache_data(ttl=LIVE_REFRESH_SECONDS)
 def market_data(mode):
     return get_repository().live_market(mode)
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=LIVE_REFRESH_SECONDS)
 def quality_data(mode):
     return get_repository().quality(mode)
 
@@ -51,41 +54,43 @@ def download_records(rows, name, key):
 
 def render_explorer(mode):
     st.subheader("Job Explorer")
-    st.caption("Search the complete jobs collection. Filtering and pagination happen in MongoDB; publication dates are never replaced by observation dates.")
-    with st.form("explorer_filters"):
-        one, two, three = st.columns(3)
-        query = one.text_input("Title, company, skill or description")
-        location = two.text_input("Location contains")
-        company = three.text_input("Company contains")
-        four, five, six = st.columns(3)
-        days = four.selectbox("Publication period", [0, 7, 30, 90], format_func=lambda n: "All dates" if n == 0 else f"Past {n} days")
-        description = five.selectbox("Description", ["Any", "Available", "Missing"])
-        sort = six.selectbox("Order", ["Recently observed", "Recently posted"])
-        st.form_submit_button("Apply filters", type="primary")
-    repo = get_repository()
-    mongo_query = repo.job_query(mode=mode, search=query, location=location, company=company, days=days, description=description)
+    st.caption("Search the complete jobs collection. Filters apply as you change them and new jobs appear automatically; publication dates are never replaced by observation dates.")
+    one, two, three = st.columns(3)
+    query = one.text_input("Title, company, skill or description")
+    location = two.text_input("Location contains")
+    company = three.text_input("Company contains")
+    four, five, six = st.columns(3)
+    days = four.selectbox("Publication period", [0, 7, 30, 90], format_func=lambda n: "All dates" if n == 0 else f"Past {n} days")
+    description = five.selectbox("Description", ["Any", "Available", "Missing"])
+    sort = six.selectbox("Order", ["Recently observed", "Recently posted"])
+    mongo_query = get_repository().job_query(mode=mode, search=query, location=location, company=company, days=days, description=description)
+    explorer_results(mongo_query, sort)
+
+
+@live_fragment
+def explorer_results(mongo_query, sort):
     size_col, page_col = st.columns(2)
     size = size_col.selectbox("Rows per page", [25, 50, 100], key="explorer_size")
     page = page_col.number_input("Page", min_value=1, step=1, value=1, key="explorer_page")
-    jobs, total, actual_page = repo.jobs_page(mongo_query, page, size, sort)
-    st.caption(f"{total:,} matched jobs · page {actual_page:,} of {max(1, math.ceil(total / size)):,}")
+    jobs, total, actual_page = get_repository().jobs_page(mongo_query, page, size, sort)
+    render_live_status(f"{total:,} matched jobs · page {actual_page:,} of {max(1, math.ceil(total / size)):,}")
     if not jobs:
         st.info("No jobs match these filters. Jobs without a publication date only appear when All dates is selected.")
         return
     columns = ["title", "company", "location", "date_posted", "work_arrangement", "experience_level", "job_type", "ingestion_mode", "job_url"]
     frame = pd.DataFrame(jobs)[columns]
     st.dataframe(frame, hide_index=True, use_container_width=True, column_config={"job_url": st.column_config.LinkColumn("Posting", display_text="Open posting")})
-    left, right = st.columns(2)
-    left.download_button("Download this page (CSV)", frame.to_csv(index=False).encode("utf-8-sig"), "jobs_page.csv", "text/csv")
-    with right:
-        download_records([job["raw"] for job in jobs], "jobs_page", "explorer_jsonl")
-    selected = st.selectbox("Inspect a job", list(range(len(jobs))), format_func=lambda i: f"{jobs[i]['title']} · {jobs[i]['company']}")
+    st.download_button("Download this page (CSV)", frame.to_csv(index=False).encode("utf-8-sig"), "jobs_page.csv", "text/csv", on_click="ignore")
+    # Options are job IDs, so the inspected job stays selected when new arrivals shift the page.
+    by_id = {job["id"]: job for job in jobs}
+    selected = st.selectbox("Inspect a job", list(by_id), format_func=lambda i: f"{by_id[i]['title']} · {by_id[i]['company']}", key="explorer_inspect")
+    job = by_id[selected]
     with st.container(border=True):
-        st.subheader(jobs[selected]["title"])
-        url = safe_url(jobs[selected].get("job_url"))
+        st.subheader(job["title"])
+        url = safe_url(job.get("job_url"))
         if url:
             st.link_button("Open posting", url)
-        render_job_details(jobs[selected])
+        render_job_details(job)
 
 
 def request_analytics():
@@ -97,63 +102,65 @@ def request_analytics():
         st.error(str(error))
 
 
-def render_market(mode, *, allow_refresh=False):
+def render_market(mode):
     st.subheader("Market Analytics")
     st.caption("Current collection statistics and persisted Spark SQL results are shown separately. Counts describe stored job IDs, not new vacancies confirmed by the source.")
     live, batch = st.tabs(["Current MongoDB overview", "Spark SQL snapshot"])
     with live:
-        data = market_data(mode)
-        totals = data["totals"]
-        total = totals.get("total_jobs", 0)
-        render_kpi_row([("Stored jobs", f"{total:,}"), ("Companies", f"{totals.get('total_companies', 0):,}"), ("With descriptions", f"{totals.get('with_description', 0):,}"), ("Salary supplied", f"{totals.get('with_salary', 0):,}")])
-        st.caption("MongoDB aggregation over every job in the selected source scope. Category labels use trimmed, case-insensitive grouping; city spellings are not geocoded.")
-        if data["daily"]:
-            st.markdown("#### Jobs by publication day")
-            daily = pd.DataFrame(data["daily"]).rename(columns={"_id": "Date", "job_count": "Jobs"})
-            st.line_chart(daily.set_index("Date")[["Jobs"]], color="#0a66c2")
-            st.caption("Last 90 available publication dates. This is a snapshot of stored listings, not an event ingestion rate.")
-        company, location = st.columns(2)
-        with company:
-            st.markdown("#### Companies with the most stored jobs")
-            render_chart(data["companies"], "Company")
-        with location:
-            st.markdown("#### Locations")
-            render_chart(data["locations"], "Location")
-        titles, sources = st.columns(2)
-        with titles:
-            st.markdown("#### Job titles")
-            render_chart(data["titles"], "Title")
-        with sources:
-            st.markdown("#### Observation sources")
-            render_chart(data["sources"], "Source")
+        market_overview(mode)
     with batch:
-        snapshot = get_repository().snapshot(mode)
-        if allow_refresh and st.button(
-                "Run / refresh Spark SQL analytics",
-                type="primary",
-        ):
-            request_analytics()
-        if not snapshot:
-            st.info(
-                "Market insights are being prepared. "
-                "Please check again after the next data update."
-            )
-            return
-        st.caption(f"Computed by Spark SQL · {utc_label(snapshot.get('generated_at'))} · {snapshot.get('source_jobs', 0):,} source jobs · {snapshot.get('duration_seconds', 0):.1f}s")
-        st.caption("This saved result updates when the batch worker runs. It does not update merely because the browser refreshes.")
-        choices = {"Skills": "top_skills", "Job types": "job_types", "Experience levels": "experience_levels", "Work arrangements": "work_arrangements", "Job titles": "top_titles", "Companies": "top_companies", "Locations": "top_locations", "Publication dates": "daily_postings"}
-        selected = st.selectbox("Spark SQL analysis", list(choices))
-        render_chart(snapshot.get(choices[selected], []), selected, label="label")
-        if selected == "Skills":
-            st.caption("Distinct job IDs per skill. Source skills are used when present; otherwise the shared dictionary finds terms in title/description. This is keyword evidence, not a verified list of all requirements.")
-        st.markdown("#### Salary information")
-        salary = snapshot.get("salary_groups", [])
-        if salary:
-            st.dataframe(salary, hide_index=True, use_container_width=True)
-            st.caption("Salary bounds are grouped by currency and pay period. Currencies and hourly/yearly amounts are never combined into a single average. Missing currency/period groups remain explicit.")
-        else:
-            st.info("The source did not provide usable salary bounds in this scope.")
-        download_records([snapshot], "spark_sql_snapshot", "snapshot_json")
+        market_snapshot(mode)
+
+
+@live_fragment
+def market_overview(mode):
+    data = market_data(mode)
+    totals = data["totals"]
+    total = totals.get("total_jobs", 0)
+    render_live_status()
+    render_kpi_row([("Stored jobs", f"{total:,}"), ("Companies", f"{totals.get('total_companies', 0):,}"), ("With descriptions", f"{totals.get('with_description', 0):,}"), ("Salary supplied", f"{totals.get('with_salary', 0):,}")])
+    st.caption("MongoDB aggregation over every job in the selected source scope. Category labels use trimmed, case-insensitive grouping; city spellings are not geocoded.")
+    if data["daily"]:
+        st.markdown("#### Jobs by publication day")
+        daily = pd.DataFrame(data["daily"]).rename(columns={"_id": "Date", "job_count": "Jobs"})
+        st.line_chart(daily.set_index("Date")[["Jobs"]], color="#0a66c2")
+        st.caption("Last 90 available publication dates. This is a snapshot of stored listings, not an event ingestion rate.")
+    company, location = st.columns(2)
+    with company:
+        st.markdown("#### Companies with the most stored jobs")
+        render_chart(data["companies"], "Company")
+    with location:
+        st.markdown("#### Locations")
+        render_chart(data["locations"], "Location")
+    titles, sources = st.columns(2)
+    with titles:
+        st.markdown("#### Job titles")
+        render_chart(data["titles"], "Title")
+    with sources:
+        st.markdown("#### Observation sources")
+        render_chart(data["sources"], "Source")
+
+
+@live_fragment
+def market_snapshot(mode):
+    snapshot = get_repository().snapshot(mode)
+    if not snapshot:
+        st.info("Market insights are being prepared. They appear here automatically after the next analytics run.")
+        return
+    render_live_status(f"computed by Spark SQL at {utc_label(snapshot.get('generated_at'))}")
+    st.caption(f"{snapshot.get('source_jobs', 0):,} source jobs · {snapshot.get('duration_seconds', 0):.1f}s. A new result replaces this one as soon as the batch worker saves it.")
+    choices = {"Skills": "top_skills", "Job types": "job_types", "Experience levels": "experience_levels", "Work arrangements": "work_arrangements", "Job titles": "top_titles", "Companies": "top_companies", "Locations": "top_locations", "Publication dates": "daily_postings"}
+    selected = st.selectbox("Spark SQL analysis", list(choices), key="snapshot_view")
+    render_chart(snapshot.get(choices[selected], []), selected, label="label")
+    if selected == "Skills":
+        st.caption("Distinct job IDs per skill. Source skills are used when present; otherwise the shared dictionary finds terms in title/description. This is keyword evidence, not a verified list of all requirements.")
+    st.markdown("#### Salary information")
+    salary = snapshot.get("salary_groups", [])
+    if salary:
+        st.dataframe(salary, hide_index=True, use_container_width=True)
+        st.caption("Salary bounds are grouped by currency and pay period. Currencies and hourly/yearly amounts are never combined into a single average. Missing currency/period groups remain explicit.")
+    else:
+        st.info("The source did not provide usable salary bounds in this scope.")
 
 
 def render_trends(mode):
@@ -165,14 +172,14 @@ def render_trends(mode):
     page = right.number_input("Trend page", min_value=1, value=1, step=1)
     after = datetime.now(timezone.utc) - timedelta(days=days) if days else None
 
-    @st.fragment(run_every=10)
+    @live_fragment
     def results():
-        try:
-            rows, total, actual = get_repository().trend_page(mode, location, after, page)
-        except PyMongoError:
-            st.error("Could not refresh the streaming windows. Check MongoDB; this is not an empty-window result.")
-            return
-        st.caption(f"{total:,} window documents · page {actual:,} · refreshes every 10 seconds while this session is open")
+        rows, total, actual = get_repository().trend_page(mode, location, after, page)
+        titles = get_repository().top_titles(mode, location, after)
+        render_live_status(f"{total:,} window documents · page {actual:,}")
+        st.markdown("#### Most repeated job titles")
+        render_chart(titles, "Title")
+        st.caption("Stored listings per title, filtered by the location and history above. Counted from the jobs collection, not from the streaming windows.")
         if not rows:
             st.info("No matching windows yet. All event times includes historical records published from the JSONL archive.")
             return
@@ -187,14 +194,15 @@ def render_trends(mode):
         display = [c for c in ["window_start", "window_end", "location", "_ingestion_mode", "job_count", "metric", "window_duration", "window_slide", "watermark_delay", "updated_at"] if c in frame]
         st.dataframe(frame[display], hide_index=True, use_container_width=True)
         st.caption("Update-mode windows can change until finalized by event-time progress. Calendar time alone does not advance the watermark.")
-        download_records(rows, "streaming_windows", "trends_json")
     results()
 
 
+@live_fragment
 def render_quality(mode):
     st.subheader("Data Quality")
     st.caption("Coverage of the actual stored fields across the whole selected collection. Inferred skills do not turn a missing source skills field into a complete one.")
     rows = quality_data(mode)
+    render_live_status()
     st.dataframe(rows, hide_index=True, use_container_width=True, column_config={"Coverage (%)": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%")})
     st.bar_chart(pd.DataFrame(rows).set_index("Field")[["Available", "Missing"]], stack=False, height=350)
     st.info("Missing descriptions may come from disabled detail fetching or source failures. Missing salary, experience or posting dates stay unknown; the UI does not invent them.")
@@ -237,7 +245,7 @@ def render_pipeline():
         request_analytics()
     st.caption("Processing starts both streams, the JSONL follower and the analytics worker. Collection is started separately from Collector. Stopping processing preserves the databases, Kafka data and checkpoints.")
 
-    @st.fragment(run_every=10)
+    @st.fragment(run_every=LIVE_REFRESH_SECONDS)
     def metrics():
         states = manager.status()
         if states:
@@ -275,10 +283,13 @@ def render_pipeline():
         if data["latest_job"]:
             st.caption("Latest stored job processing time: " + utc_label(data["latest_job"].get("processed_at")))
     metrics()
-    with st.expander("Managed process logs"):
-        names = list(manager.commands())
-        name = st.selectbox("Process", names)
-        st.code(manager.log_tail(name), language="text")
+
+    @st.fragment(run_every=LIVE_REFRESH_SECONDS)
+    def logs():
+        with st.expander("Managed process logs"):
+            name = st.selectbox("Process", list(manager.commands()), key="log_process")
+            st.code(manager.log_tail(name), language="text")
+    logs()
 
 
 @st.cache_resource

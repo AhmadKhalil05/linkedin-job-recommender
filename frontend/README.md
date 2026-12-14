@@ -8,10 +8,12 @@ not substitute fictional jobs when the database is empty or unavailable.
 
 The three onboarding steps cover career background, skills and work preferences.
 Results show the source record, missing values, score factors and posting links.
+Data views update in place every 10 seconds (`LIVE_REFRESH_SECONDS` in
+`components.py`), so new jobs appear without a browser refresh. Jobs that
+arrive after a result set was opened are marked "New".
 The user-facing app owns recommendations, job browsing and market views. The
 operator-facing Collector, Pipeline Monitor and Data Quality pages are exposed
-by `dashboard/data_app.py`. See the root README and `docs/INTEGRATION.md` for
-setup and semantics.
+by `dashboard/data_app.py`. See the root README for setup and semantics.
 
 `job_data.py` contains normalization and rule-based scoring without Streamlit or
 MongoDB dependencies. `resources/skill_catalog.json` is shared with Spark SQL.

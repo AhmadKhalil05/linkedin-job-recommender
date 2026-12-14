@@ -1,5 +1,7 @@
 """Small, accessible UI components for the integrated job workspace."""
 
+from datetime import datetime, timezone
+import functools
 import html
 import json
 import math
@@ -7,13 +9,37 @@ from pathlib import Path
 
 import streamlit as st
 from bson import json_util
+from pymongo.errors import PyMongoError
 
 from frontend.models import Job, Profile
 from frontend.job_data import canonical_skill, compute_match_score, matching_reasons, safe_url, score_breakdown
 
 
+# Data views re-run on this timer so new jobs appear without a browser refresh.
+LIVE_REFRESH_SECONDS = 10
+
+
 def _esc(value):
     return html.escape("" if value is None else str(value), quote=True)
+
+
+def live_fragment(func):
+    """Re-run a data view on a timer. A fragment re-run skips the page's own error
+    handling, so a MongoDB outage is reported here instead of as a traceback."""
+    @functools.wraps(func)
+    def guarded(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except PyMongoError:
+            st.error("Could not read MongoDB. Start the database or check MONGODB_URI and MONGODB_DATABASE. "
+                     f"This view retries every {LIVE_REFRESH_SECONDS} seconds; no demo records are substituted.")
+    return st.fragment(guarded, run_every=LIVE_REFRESH_SECONDS)
+
+
+def render_live_status(detail: str = "") -> None:
+    stamp = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+    text = f"Live · updated {stamp}" + (f" · {detail}" if detail else "")
+    st.markdown(f'<div class="live-status"><span class="live-dot"></span>{_esc(text)}</div>', unsafe_allow_html=True)
 
 
 def apply_styles():
@@ -164,13 +190,13 @@ def render_job_details(job):
         st.json(json.loads(json_util.dumps(raw)))
 
 
-def render_job_card(job: Job, profile: Profile, match_score=None):
+def render_job_card(job: Job, profile: Profile, match_score=None, is_new=False):
     score = compute_match_score(profile, job) if match_score is None else match_score
     badge = "min-score-badge high" if score >= 75 else "min-score-badge"
+    new_badge = '<span class="min-new-badge">New</span>' if is_new else ""
     meta = [job.get("company"), job.get("location"), job.get("work_arrangement"), job.get("experience_level"), job.get("job_type")]
-    st.markdown("", unsafe_allow_html=False)
     with st.container(border=True):
-        st.markdown(f'<div class="min-job-top"><div class="min-job-title">{_esc(job["title"])}</div><span class="{badge}">{score}/100 compatibility</span></div><div class="min-job-meta">' + " &middot; ".join(_esc(value) for value in meta if value) + '</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="min-job-top"><div class="min-job-title">{_esc(job["title"])}</div><div class="min-job-badges">{new_badge}<span class="{badge}">{score}/100 compatibility</span></div></div><div class="min-job-meta">' + " &middot; ".join(_esc(value) for value in meta if value) + '</div>', unsafe_allow_html=True)
         wanted = {canonical_skill(skill).casefold() for skill in profile.get("skills", [])}
         render_skill_pills(job.get("skills", []), highlighted=wanted)
         reasons = matching_reasons(profile, job)
@@ -184,16 +210,8 @@ def render_job_card(job: Job, profile: Profile, match_score=None):
         url = safe_url(job.get("job_url"))
         if url:
             st.link_button("Open job posting", url, type="primary")
-        with st.expander("Job details and score explanation"):
+        # Keyed by job so an open panel stays with its job when new arrivals shift the list.
+        with st.expander("Job details and score explanation", key="job_details_" + job["id"]):
             st.dataframe([{"Factor": factor, "Points": value, "Maximum": maximum} for (factor, value), maximum in zip(score_breakdown(profile, job).items(), [35, 40, 10, 10, 5])], hide_index=True, use_container_width=True)
             st.caption("A transparent rule-based score, not an estimated hiring probability. Missing evidence earns no points; location and work defaults are neutral preferences.")
             render_job_details(job)
-
-
-def loading_state(message="Loading jobs..."):
-    return st.spinner(message)
-
-
-def render_error_state(message, retry_key="retry_recommendations"):
-    st.error(message)
-    return st.button("Retry", key=retry_key)

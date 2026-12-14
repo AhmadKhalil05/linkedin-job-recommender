@@ -61,3 +61,12 @@ def test_safe_links_reject_active_schemes_and_credentials():
     assert safe_url("https://www.linkedin.com/jobs/view/123")
     for value in ["javascript:alert(1)", "file:///tmp/test", "data:text/html,x", "https://user:secret@example.com", "http://"]:
         assert safe_url(value) == ""
+
+
+def test_country_matches_only_the_final_location_part():
+    assert place_matches("Berlin, Berlin, Germany", "Germany")
+    assert place_matches("München, Bayern, Deutschland", "Germany")
+    assert place_matches("London, England, United Kingdom", "United Kingdom")
+    assert not place_matches("Sydney, New South Wales, Australia", "United Kingdom")
+    assert not place_matches("Berlin, MD, USA", "Germany")
+    assert not place_matches("Greater Chicago Area", "United States")

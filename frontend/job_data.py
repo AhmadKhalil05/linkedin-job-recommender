@@ -11,7 +11,9 @@ CATALOG = json.loads((Path(__file__).resolve().parents[1] / "resources/skill_cat
 ALIASES = {alias.casefold(): canonical for canonical, aliases in CATALOG.items() for alias in [canonical, *aliases]}
 COUNTRY_ALIASES = {
     "United States": ["United States", "United States of America", "USA", "U.S.A.", "US"],
-    "United Kingdom": ["United Kingdom", "UK", "Great Britain", "England", "Scotland", "Wales"],
+    "United Kingdom": ["United Kingdom", "UK", "Great Britain", "England", "Scotland", "Wales", "Northern Ireland"],
+    "Germany": ["Germany", "Deutschland"],
+    "Netherlands": ["Netherlands", "The Netherlands", "Nederland"],
 }
 EXPERIENCE_ORDER = {"Student / No professional experience": 0, "Entry level": 1, "Mid-level": 2, "Senior": 3}
 
@@ -127,11 +129,16 @@ def normalize_job(doc: dict) -> dict:
     }
 
 
+def country_pattern(country: str) -> str:
+    """Match the country as the final comma-separated part, so "New South Wales, Australia" is not Wales."""
+    aliases = "|".join(re.escape(alias) for alias in COUNTRY_ALIASES.get(country, [country]))
+    return r"(?:^|,)\s*(?:" + aliases + r")\s*$"
+
+
 def place_matches(location: str, country: str = "Any location", city: str = "") -> bool:
     if city.strip() and city.strip().casefold() not in location.casefold():
         return False
-    return country == "Any location" or not country or any(
-        re.search(skill_pattern(alias), location, re.I) for alias in COUNTRY_ALIASES.get(country, [country]))
+    return country == "Any location" or not country or bool(re.search(country_pattern(country), location, re.I))
 
 
 def score_breakdown(profile: dict, job: dict) -> dict[str, int]:

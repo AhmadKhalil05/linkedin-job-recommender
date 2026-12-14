@@ -1,5 +1,6 @@
 """Bounded reads and collection-wide aggregates for the integrated workspace."""
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import atexit
@@ -9,11 +10,20 @@ import re
 from pymongo import MongoClient
 
 from frontend.job_data import (
-    CATALOG, COUNTRY_ALIASES, canonical_skill, clean_text, compute_match_score,
+    CATALOG, canonical_skill, clean_text, compute_match_score, country_pattern,
     filter_jobs, normalize_job, parse_datetime, score_breakdown, skill_pattern,
 )
 
 MODES = {"All sources": None, "Live": "live", "Replay": "replay", "Import": "import", "Unknown": "unknown"}
+
+
+TITLE_NOISE = re.compile(r"\(.*?\)|\[.*?\]|\b[hfmwxd](?:/[hfmwxd])+\b|\b(?:senior|sr|junior|jr|medior|confirmé|expérimenté|cdi|cdd)\b\.?/?", re.IGNORECASE)
+
+
+def role_name(title: str) -> str:
+    """'Senior AI Engineer (H/F) - CDI Paris' and 'AI Engineer' count as the same role."""
+    text = re.split(r"\s[-–—]\s|[|,]", TITLE_NOISE.sub(" ", title).strip(" -–—|,"))[0]
+    return " ".join(text.split()).lower()
 
 
 def mode_query(mode=None) -> dict:
@@ -91,8 +101,7 @@ class JobRepository:
         if alternatives:
             scope = combine(scope, {"$or": alternatives})
         if location_filter != "Any location":
-            pattern = "|".join(skill_pattern(alias) for alias in COUNTRY_ALIASES.get(location_filter, [location_filter]))
-            scope = combine(scope, {"location": {"$regex": pattern, "$options": "i"}})
+            scope = combine(scope, {"location": {"$regex": country_pattern(location_filter), "$options": "i"}})
         cap = max(1, min(int(limit), 10000))
         eligible = self.jobs.count_documents(scope)
         docs = self.jobs.find(scope).sort([("timestamp", -1), ("_id", 1)]).limit(cap)
@@ -106,6 +115,10 @@ class JobRepository:
         key = (lambda item: (item[0].get("date_posted", ""), item[1], item[0]["id"])) if filters.get("sort_by") == "Most recent" else (lambda item: (item[1], item[0].get("date_posted", ""), item[0]["id"]))
         results.sort(key=key, reverse=True)
         return results, {"eligible": eligible, "loaded": min(eligible, cap), "cap": cap}
+
+    def country_count(self, country, mode=None):
+        """Jobs stored for a country regardless of role or skills, to tell "no data" from "no match"."""
+        return self.jobs.count_documents(combine(mode_query(mode), {"location": {"$regex": country_pattern(country), "$options": "i"}}))
 
     def live_market(self, mode=None):
         """All charts here use the complete matched collection, not an explorer page."""
@@ -142,6 +155,15 @@ class JobRepository:
 
     def snapshot(self, mode=None):
         return self.db["analytics_snapshots"].find_one({"_id": "market:" + (mode or "all")})
+
+    def top_titles(self, mode=None, location="", after=None, limit=10):
+        """Most repeated roles, using the trend page's location and history filters."""
+        query = combine(mode_query(mode), {"location": {"$regex": re.escape(location), "$options": "i"}} if location else {},
+                        {"timestamp": {"$gte": after}} if after else {})
+        rows = self.jobs.find(query, {"title": 1, "_id": 0})
+        counts = Counter(filter(None, (role_name(clean_text(row.get("title"))) for row in rows)))
+        ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+        return [{"_id": name, "job_count": count} for name, count in ranked]
 
     def trend_dimensions(self, mode=None):
         query = mode_query(mode)

@@ -1,5 +1,6 @@
 """User-facing onboarding and job recommendation platform UI."""
 
+import json
 import math
 from pathlib import Path
 import sys
@@ -12,12 +13,11 @@ if str(ROOT) not in sys.path:
 import streamlit as st
 from pymongo.errors import PyMongoError
 from frontend.components import (
-    apply_styles, loading_state, render_app_header, render_error_state,
-    render_job_card, render_kpi_row, render_profile_summary, render_progress,
-    render_skill_pills,
+    apply_styles, live_fragment, render_app_header, render_job_card, render_kpi_row,
+    render_live_status, render_profile_summary, render_progress, render_skill_pills,
 )
 from frontend.job_data import canonical_skill
-from frontend.repository import MODES, get_repository
+from frontend.repository import get_repository
 from frontend.models import Profile, RecommendationFilters
 
 
@@ -431,25 +431,50 @@ def render_results(mode=None):
         "experience_level": st.session_state["filter_experience"], "job_type": st.session_state["filter_job_type"],
         "sort_by": st.session_state["filter_sort"],
     }
-    try:
-        with loading_state("Ranking matching jobs from MongoDB..."):
-            scored, coverage = get_repository().recommendations(profile, filters, mode=mode, location_filter=st.session_state["filter_location"])
-    except PyMongoError:
-        render_error_state("MongoDB is unavailable. Start the database or check MONGODB_URI and MONGODB_DATABASE. No demo records are substituted.")
-        return
-    scored = [(job, score) for job, score in scored if score >= st.session_state["filter_min_score"]]
+    live_recommendations(profile, filters, mode, st.session_state["filter_location"], st.session_state["filter_min_score"])
+
+
+def newly_arrived(signature: str, ids: list[str]) -> set[str]:
+    """IDs that entered this result set after it was first shown; changing the profile or filters starts a new baseline."""
+    feed = st.session_state.get("live_feed")
+    if not feed or feed["signature"] != signature:
+        st.session_state["live_feed"] = {"signature": signature, "seen": set(ids), "new": set()}
+        return set()
+    arrived = set(ids) - feed["seen"]
+    feed["seen"] |= arrived
+    feed["new"] |= arrived
+    return feed["new"] & set(ids)
+
+
+@live_fragment
+def live_recommendations(profile, filters, mode, location, min_score):
+    repo = get_repository()
+    ranked, coverage = repo.recommendations(profile, filters, mode=mode, location_filter=location)
+    scored, listed = [], set()
+    for job, score in ranked:
+        if score >= min_score and job["id"] not in listed:
+            listed.add(job["id"])
+            scored.append((job, score))
+    signature = json.dumps([profile, filters, mode, location, min_score], sort_keys=True, default=str)
+    new_ids = newly_arrived(signature, [job["id"] for job, _ in scored])
+    render_live_status(f"{len(new_ids):,} new since you opened these results" if new_ids else "new matching jobs appear here automatically")
     render_kpi_row([("Matching candidates", f"{len(scored):,}"), ("Compatibility 75+", f"{sum(score >= 75 for _, score in scored):,}"), ("Remote roles", f"{sum(job['work_arrangement'] == 'Remote' for job, _ in scored):,}")])
     st.caption(f"Ranked {coverage['loaded']:,} of {coverage['eligible']:,} database candidates after the query/location/source filters. The ranking scan is capped at {coverage['cap']:,}; Job Explorer can browse the entire collection.")
     if coverage["eligible"] > coverage["cap"]:
         st.info("Narrow the role, skill or location filter to compare a smaller candidate set. The score is not a global ranking of unseen candidates.")
     if not scored:
-        st.info("No relevant jobs match these preferences. Broaden the filters or add skills. Job Explorer remains available for all stored roles.")
+        if location != "Any location" and repo.country_count(location, mode) == 0:
+            st.info(f"No jobs have been collected for {location} yet. Add {location} to the collector's locations in the Data Console, or set Preferred location to Any location.")
+        else:
+            st.info("No relevant jobs match these preferences yet. New matches appear here automatically; you can also broaden the filters or add skills.")
         return
     per_page = 10
     pages = max(1, math.ceil(len(scored) / per_page))
-    page = st.number_input("Recommendation page", min_value=1, max_value=pages, value=1, step=1)
+    # Keyed so the page survives refreshes; clamped because the result count can shrink.
+    st.session_state["recommendation_page"] = min(st.session_state.get("recommendation_page", 1), pages)
+    page = st.number_input("Recommendation page", min_value=1, max_value=pages, step=1, key="recommendation_page")
     for job, score in scored[(int(page) - 1) * per_page:int(page) * per_page]:
-        render_job_card(job, profile, match_score=score)
+        render_job_card(job, profile, match_score=score, is_new=job["id"] in new_ids)
 
 
 def main():
@@ -506,10 +531,6 @@ def main():
                 "Answer a few questions to personalize your results."
             )
 
-        if st.button("Refresh listings", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
-
     render_app_header(page)
 
     if page == "For you":
@@ -549,7 +570,7 @@ def main():
         except PyMongoError:
             st.error(
                 "Job data is temporarily unavailable. "
-                "Check the database connection and refresh."
+                "Check the database connection."
             )
 
 

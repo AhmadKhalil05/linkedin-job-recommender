@@ -35,3 +35,11 @@ def test_fulltime_filter_matches_normalized_source_value():
     repo.jobs.insert_one({"_id": "J", "title": "Python Developer", "skills": "Python", "job_type": "fulltime"})
     rows, _ = repo.recommendations({"target_role": "Developer", "skills": ["Python"]}, {"job_type": "Full-time"})
     assert len(rows) == 1
+
+
+def test_country_count_separates_missing_data_from_no_match():
+    repo = JobRepository(mongomock.MongoClient().test)
+    repo.jobs.insert_many([{"_id": "a", "title": "Cook", "location": "Berlin, Germany"},
+                           {"_id": "b", "title": "Data Engineer", "location": "Sydney, New South Wales, Australia"}])
+    assert repo.country_count("Germany") == 1
+    assert repo.country_count("United Kingdom") == 0

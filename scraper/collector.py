@@ -29,8 +29,9 @@ DEFAULTS = {
         "DevOps Engineer",
         "Cloud Engineer",
     ],
-    "locations": ["United States"], "batch_size": 10, "interval_seconds": 60,
-    "hours_old": 168, "fetch_description": False, "pages_per_query": 20,
+    "locations": ["United States", "United Kingdom", "Germany", "Netherlands", "India"],
+    "batch_size": 10, "interval_seconds": 60,
+    "hours_old": 168, "fetch_description": True, "pages_per_query": 20,
     "replay_path": str(ROOT / "data" / "jobs.jsonl"), "replay_rate": 250,
     "replay_repeat": True,
 }

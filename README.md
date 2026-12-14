@@ -264,8 +264,6 @@ python -m pytest -q tests
 
 For real MongoDB queries and Streamlit AppTest checks, set `MONGODB_TEST_URI` before running `pytest`. These tests create and drop only their own uniquely named temporary databases.
 
-See [docs/INTEGRATION.md](docs/INTEGRATION.md) for collection contracts, score semantics, and operational boundaries, and [docs/VERIFICATION.md](docs/VERIFICATION.md) for verification details.
-
 ## Operational Notes
 
 - The collector polls LinkedIn using JobSpy; refreshing the Streamlit UI does not trigger a scrape.
